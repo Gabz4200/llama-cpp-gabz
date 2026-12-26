@@ -568,6 +568,8 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         const int64_t K = cparams.n_rs_seq + 1;
 
         const bool raw = gdn_raw_beta && gdn_raw_alpha && gdn_raw_dt_bias && gdn_raw_a;
+        ggml_tensor * gg = raw ? gdn_raw_alpha : g;
+        ggml_tensor * bb = raw ? gdn_raw_beta  : b;
 
         ggml_tensor * write_rows = build_rs_write_rows(inp, K, n_seq_tokens, n_seqs);
 

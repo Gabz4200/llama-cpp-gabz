@@ -1416,8 +1416,6 @@ UseGgmlGemm1:;
                 ggml_cpu_bf16_to_fp32((const ggml_bf16_t *) src1_row, (float *) dst_row, ne10);
             }
         }
-            }
-        }
     }
 
     if (ith == 0) {

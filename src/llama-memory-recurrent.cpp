@@ -255,8 +255,6 @@ llama_memory_recurrent::llama_memory_recurrent(
 #endif
         if (!buf) {
             buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
-        }
-            buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft);
             if (!buf) {
                 throw std::runtime_error("failed to allocate buffer for rs cache");
             }
@@ -1703,4 +1701,4 @@ bool llama_memory_recurrent_context::rs_inplace_ok(uint32_t n_seqs) const {
 
     return true;
 }
-}
+
