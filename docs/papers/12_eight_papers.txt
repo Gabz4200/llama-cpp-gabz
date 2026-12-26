@@ -1,0 +1,81 @@
+EIGHT PAPERS CARRY REAL TECHNICAL WEIGHT HERE (plus a short note on CommitKV). Prioritizing exact mechanics, verified results, failure modes, and what transfers to Ternary-Bonsai-2-2B (Qwen3.5 18 GDN : 6 full-attention hybrid) in llama.cpp.
+
+### 1. NestedKV — Multi-Scale Key-Stream Anomaly Routing
+*(Chen et al., EMNLP 2026 Main; arXiv:2605.26678)*
+* Core thesis: Drops query-attention scoring. Frames training-free KV eviction as bounded continuum-memory anomaly detection strictly over directional key geometry, k_i = k_i / ||k_i||_2.
+* Mechanism (per layer and KV head, no learned parameters):
+* Three-scale key anchors: Global stable mean μ_s over full key stream, episodic block mean μ_e(i) with block size b = clip(floor(N/32), 128, 256), and current sliding-window mean μ_c(i).
+* Per-scale cosine anomalies: Scores each key against all three anchors (s_s(i), s_e(i), s_c(i)), normalizes per head, mixes with head-adaptive softmax into blended score s_b(i).
+* Surprise-guided outer router: Measures cross-scale disagreement per token. Agreeing tokens keep s_b(i); disagreeing tokens route to maximum-anchor reading so outlier at any single scale keeps token alive.
+* Head-wise memory competition: Distributes head-specific budgets B_h rather than identical counts on every head.
+* Verified numbers: On frozen Qwen3-4B, beats KeyDiff by up to +19.10 on RULER and +19.29 on LongBench at r=0.75 (LongBench avg 30.77 → 50.06). At r=0.95, retains 37.32 vs 17.55 on LongBench. On MMLU-Pro at r=0.25, within 0.2 points of Full KV.
+* RP fit & honest flaw: Best training-free, -fa on-safe scorer replacement for DeltaS (zero GDN hooks). Caveats: Earlier claim check shows NestedKV fixes single-anchor blind spots (global mean missing local turn anomalies, or local mean missing global drift), not universally repeated core facts. A lore term echoed across every time scale can still score low cosine anomaly against μ_s, μ_e, μ_c—keep system/card pool pinned. Evaluated post-prefill on pure-attention text. Continual multimodal RP still needs turn-boundary loop, split text/image anchors, un-rotated/canonicalized keys.
+
+### 2. Nexus Sampling — Fixing Monotone Marginal Erosion
+*(arXiv:2606.23961v1, Jun 2026)*
+* Core thesis: Every deterministic top-K evictor suffers monotone marginal erosion in streaming generation. A token's long-run survival probability behaves like a min over steps—one transient score dip permanently deletes it. Replacing top-K with weighted-without-replacement reservoir sampling turns survival into a product over steps, preserving positive inclusion probability for any positive-weight block.
+* Mechanism:
+* Block granularity: Groups keys into blocks of b=32 tokens (N_k = ceil(T_k / b)).
+* Nexus scoring (base + bridge): Computes normalized row-average attention a = (1/W) sum over W=16 recent queries on head-averaged keys, where S_hat = rownorm(BlockSum_b(softmax(QK^T / sqrt(D)))). Adds bridge term via iterative walk (depth H=3, mixing λ=0.5, tie-break ε_tie=10^-6) over query rows to keep nexus blocks linking clusters.
+* Efraimidis–Spirakis reservoir: Samples K retained blocks without replacement proportional to combined weights w^(t), averaging n=5 priority draws (Eq. 6) to cut per-seed variance.
+* Verified numbers: At 20% density (80% eviction) on Llama-3.1-8B-Instruct, Llama-3.2-1B-Instruct, Qwen3-8B, stays within ~1 point of dense attention on LongBench and beats SnapKV, PyramidKV, H2O, MorphKV (also on 13-task RULER 4K–64K). Retained dense cache runs on FlashAttention-2.
+* RP fit & honest flaw: Only steal the reservoir step. Full Nexus scoring computes QK^T (breaks -fa on during eviction) and chunks rigidly at b=32 (slices mid-sentence/mid-turn). Feeding NestedKV or DeltaS scores into Efraimidis–Spirakis reservoir selection keeps -fa on and kills top-K wipeout on topic detours. Still stochastic: low-frequency unique facts need high weights or pinning.
+
+### 3. FlowKV — Turn-by-Turn Isolation Against Nested Loss
+*(NeurIPS 2025 Workshop on Multi-Turn Interactions in LLMs; arXiv:2505.15347v2)*
+* Core thesis: Standard multi-turn pipelines (kvpress style) compress the entire accumulated history before each new user turn. After T turns, system prompt P_sys gets compressed T times, and turn i's KV(Q_i), KV(R_i) gets compressed T-i times. Quality collapses exponentially with turn count.
+* Mechanism: Training-free wrapper around any base compressor F. Turn 1 stores F(KV(P_sys)) ⊕ KV(Q_1) plus uncompressed R_1. Every later turn leaves prior compressed cache frozen—only newly arriving turn gets compressed/appended.
+* Verified numbers: On LLaMA-3.1-8B-Instruct, raises average IFR by >20% on Multi-IF and lifts PrefEval user preference retention from 10.90% → 75.40% (recovering near full KV at 0.1–0.4 ratios).
+* RP fit & honest flaw: Does not bound memory alone—isolated compressed turns still grow O(T). Take FlowKV's discipline, not unbounded layout: never re-compress P_sys (pin uncompressed) or re-run lossy merging/pruning over already-banked history on every turn; trigger eviction only on overflow past cap.
+
+### 4. KeepKV — Eliminating Softmax Output Perturbation (Attention Sag)
+*(Tian et al., arXiv:2504.09936v1/v2, Apr/Nov 2025)*
+* Core thesis: Naive KV merging (k_r = w_e k_e + w_c k_c) causes Attention Sag: merged key's attention score drops below sum of original scores, skewing softmax denominator.
+* Mechanism:
+* Electoral Votes: Assigns each KV entry a merge count p_i (init 1). Merging (k_e, v_e) into (k_c, v_c) sets p_r = p_e + p_c and scales softmax mass by p_i.
+* ZIP-Merging (Zero Inference-Perturbation Merging): With w_e = p_e s_e^t and w_c = p_c s_c^t: k_r = ((w_e k_e + w_c k_c) ln((w_e + w_c)/(p_e + p_c))) / (w_e ln s_e^t + w_c ln s_c^t); v_r = (w_e v_e + w_c v_c)/(w_e + w_c). Guarantees ||o'_t - o_t|| = 0 at merge step t.
+* Verified numbers: >2× throughput gain; preserves strong generation quality down to 10% KV budget; orthogonal to KV quantization.
+* RP fit & honest flaw: Heavy friction in llama.cpp. Requires storing per-key p_i scalars and injecting +ln p_i biases into attention logits—breaks stock Flash Attention kernels. Computing s_e^t, s_c^t requires attention scores, exact zero-perturbation holds strictly for step t. Only worth porting if adopting KV merging over eviction.
+
+### 5. Random Attention — The Null Hypothesis & Prompt-Protection Proof
+*(Salesforce AI Research & UIUC, arXiv:2609.03430v2, Sep 2026)*
+* Core thesis: In many eviction papers, scores look smart mainly because baselines accidentally drop prompt while winners protect it. Separate irreplaceable stated-once context from revisited working state.
+* Mechanism: Two rules: 1) Never evict entire prefill (system prompt, chat template, question). 2) Protect tiny recent buffer (r << K); assign i.i.d. uniform random scores to all other positions and keep top-K independently per KV head. Per-eviction compute is one rand + one topk.
+* Verified numbers: At ~4× compression across Qwen3-4B, Phi-4, Qwen3-14B, Qwen3-32B on six reasoning benchmarks, ties top training-free baselines (Qwen3-14B GPQA-Diamond at 2,048-tok/head budget: 0.628 tie with TriAttention). Only 4 of 80 comparisons significantly favored a scored baseline. vLLM 32k serving throughput hits 1.58×–2.67× full attention (+32%–43% over TriAttention).
+* RP fit & honest flaw: Mandatory baseline, NOT final RP policy. The paper's own boundary probe kills 'just use random' shortcut for RP: on a passcode stated once, Random Attention hits 0% recall after 57 eviction rounds vs 83.6% for R-KV. Reasoning traces constantly restate intermediates; RP mentions a character's secret, item, or promise once and recalls it 50 turns later. Wire Random Attention first in llama.cpp as floor any scorer (NestedKV, DeltaS) must beat on RP recall tests.
+
+### 6. EpiCache — Episodic Management for Multi-Session Chat
+*(Kim et al., ICML 2026; arXiv:2509.17396v4)*
+* Core thesis: Built specifically for LongConvQA (LongMemEval, Realtalk, LoCoMo—multi-day human chats, multi-session user-LLM logs). Post-prefill eviction blows up peak RAM during ingestion; flat streaming eviction forgets dormant topics.
+* Mechanism (3 stages + decode routing): 1) Episodic clustering: Chunks dialogue into w_embed-utterance segments, embeds (MiniLM or Qwen3-Embedding), clusters into E topical episodes, selects each cluster's medoid multi-turn segment as patched prompt. 2) Bounded block-wise prefill: Feeds context in M-token blocks; appends episode medoid P after each block, scores via max-aggregated cross-attention from P, evicts back to M. Hard prefill peak: M + M. 3) Sensitivity-aware layer budgeting: One custom-mask forward pass simulates sink+recent block eviction (M' vs causal M), measures key-state deviation (K_full^ℓ vs K_block^ℓ), allocates KV budget proportionally across layers. 4) Decode routing: Embeds incoming query, matches nearest episode centroid, loads that episode's cache (<5% turn overhead when staying on same episode).
+* Verified numbers: On LLaMA-3.2-3B, LLaMA-3.1-8B, Qwen2.5-3B, Qwen2.5-7B: up to +30% accuracy (v4; v1/v2 reported up to 40% vs earlier baselines), near full-KV accuracy at 4–6× compression, 2.4× lower latency, 3.7× lower peak memory.
+* RP fit & honest flaw: Breaks three constraints on Ternary-Bonsai-2-2B: stores E episode caches + separate embedding model (exceeds flat RAM on 8 GiB unless evicted or disk-mmap'd); uses patched-prompt cross-attention (breaks -fa on); assumes pure-attention caches—swapping stale episode KV caches into Qwen3.5's 6 full-attention layers desyncs against live decayed GDN recurrent state. Steal only medoid/topic-clustering concept if adding external RAG/episode memory layer later.
+
+### 7. DuplexKV — Learned Eviction for Full-Duplex Streaming
+*(arXiv:2612.29415v1, Dec 17, 2026)*
+* Core thesis: Analyzes KV cache contents in continuous streaming full-duplex models (MiniCPM-o 4.5, Raon-SpeechChat, interleaved streams with user audio, agent audio, text tokens) and learns what to drop.
+* Mechanism: Attaches lightweight L0-Gate trained jointly with backbone weights, followed by JET tuning on jointly trained model.
+* Verified numbers: Highest judge score on Full-Duplex Bench v1.0 (FDB v1.0) on both backbones across tested memory budgets. Caveat: specific claims from earlier summary regarding reply coherence vs NLL and ICLR 2027 acceptance not directly verifiable in retrieved text—treat as unconfirmed until checking full PDF.
+* RP fit: Violates training-free constraint (joint training required). Keep on radar specifically for Lola only if you eventually train/fine-tune streaming speech backbone.
+
+### 8. Shared Future-Attention Direction — Single-Vector Key Scoring
+*(arXiv:2611.40486v1, Nov 30, 2026)*
+* Core thesis: Across calibration prompts, future queries concentrate along one shared canonical direction per model, layer, and KV head once RoPE rotation removed into canonical frame.
+* Mechanism:
+* Offline calibration: Computes one scaled canonical direction vector per layer and KV head (handling GQA aggregation; sample-wise ridge fitting and mean-direction removal) from calibration data.
+* Runtime: At eviction boundary T, transports that vector into current post-RoPE frame once, scores cached keys directly—zero future queries, zero attention matrices, -fa on intact.
+* Verified numbers: Evaluated on Qwen3-8B evicting 70% of context tokens across LongBench, LongBench-V2, RULER, NIAH (greedy decoding).
+* RP fit & honest flaw: Needs offline calibration pass on Ternary-Bonsai-2-2B itself (cannot transplant FP16 Qwen3 directions onto ternary weights/heads). Simpler and faster at runtime than NestedKV or GateSight (one vector dot product per key), but sacrifices NestedKV's multi-scale local-vs-global anomaly sensitivity.
+
+(Brief note on CommitKV, arXiv:2608.07855v1: validates completion candidates at commit checkpoints and protects pending pages up to B_N = floor(η B) with strong 2,048-token agent results. Skip for open-ended RP—no discrete task completions—revisit only for Lola tool-call chains.)
+
+--- 
+
+### Practical Decision Order for Ternary-Bonsai-2-2B (llama.cpp)
+1. Control baseline (Random Attention rule): Pinned 4-token sink + 1,536-token card + 1,024-token recent window, i.i.d. random eviction inside 5,632 history pool. Add one-off RP fact/passcode probe so you catch Random Attention's 0% blind spot.
+2. Primary scorer (NestedKV + FlowKV rule): Swap random for 3-scale key cosine anomalies + surprise max-routing (keeps -fa on, drops GDN state-drift hooks). Enforce FlowKV isolation: never re-score/merge pinned card or settle turns unnecessarily—evict only on overflow past -c.
+3. Anti-wipeout upgrade (Nexus reservoir only): Replace deterministic top-K with Efraimidis–Spirakis weighted reservoir sampling over NestedKV scores (drops Nexus's attention scoring so -fa on stays intact).
+4. Optional calibration check (Shared Future-Attention Direction): Only if NestedKV lags on your passcode/entity probe—one-time ridge fit per head on Ternary-Bonsai-2-2B gives O(1) dot-product scoring with zero MLPs.
+5. Skip KeepKV, EpiCache, DuplexKV for the core llama.cpp loop unless you change constraints (custom attention bias kernels, disk-mmap'd multi-cache RAG, or joint training).
+
+Want the concrete llama.cpp C++ patch spec comparing Random vs NestedKV + Nexus Reservoir (including how to un-RoPE keys cleanly on Qwen3.5 M-RoPE)?

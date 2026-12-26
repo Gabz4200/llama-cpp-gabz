@@ -1,0 +1,5 @@
+### 3. Why to skip the others (for your constraints)
+
+* **`Varve` (arXiv:2612.22581):** Relies on exposure-normalized attention scores. On `llama.cpp` + i5-8250U/UHD 620, Flash Attention avoids materializing attention matrices; pulling them breaks fusion, cuts speed, and adds scratch RAM. Also has no published runtime comparison vs `DeltaS` and only covers streaming video on 4B/9B.
+* **`GateSight` (arXiv:2610.14754v2) & `HeadWiseKV` (arXiv:2609.02029):** Neither is training-free—`GateSight` trains per-head MLPs; `HeadWiseKV` runs offline `SeqCalib` and expects a grouped variable-length physical KV cache runtime. Not worth the complexity for 12 total KV heads unless you build a custom runtime and prove dynamic scoring fails on text recall.
+* **`StreamMem`, `HOLA`, `InfiniPot-V`, `ReKV`:** Disqualified on your targets—`StreamMem`/`HOLA` fail latency or require training, `InfiniPot-V` drops long-context quality, and `ReKV` violates a strict memory ceiling.

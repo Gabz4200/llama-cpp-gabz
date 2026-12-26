@@ -1,0 +1,20 @@
+# KeyMem: Temporal Occupancy Control for Robust Streaming VideoLLM Memory (arXiv:2611.25649, cs.CY)
+
+**Key Idea:** Rank‑normalize base scores, divide video stream into fixed‑duration temporal buckets, and limit how many visual tokens each bucket retains; optionally sample survivors with a secret key.
+
+**Problem Solved:** Score‑based eviction lets the stream determine its own temporal occupancy — a short salient segment can monopolize the cache and displace evidence needed later.
+
+**Method:**
+- Rank‑normalizes any base score.
+- Divides video into fixed‑duration temporal buckets.
+- Limits memory share per bucket via hard cap from first chunk.
+- Optionally uses a secret key to sample survivors (adversarial robustness).
+- "Decide‑once" variant keeps old evidence that fresh draws erode.
+
+**Results (Qwen2.5-VL‑7B):**
+- 20 s of burned‑in captions occupy **84 %** of an 8 s memory and lowers accuracy from **79.4 % → 58.3 %**.
+- Across five natural stressors, three VideoLLMs & two budgets, temporal quotas raise worst attention‑based retention at smaller budget from **42.2 % → 73.3–76.1 %**.
+- Deterministic & keyed quotas perform comparably under natural stress.
+- Under adaptive adversary: secret key preserves **4.4–9.5 % more early‑clip accuracy** than leaked key.
+
+**Why It Matters:** Addresses fundamental, previously under‑explored temporal monopolization problem. Bucket approach simple but effective. 42.2 %→73‑76 % accuracy recovery is dramatic. Keyed variant adds security against adversarial predictability.

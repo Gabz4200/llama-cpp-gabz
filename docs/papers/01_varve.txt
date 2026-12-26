@@ -1,0 +1,37 @@
+# Varve: Bounded KV Memory for Streaming Video with Hybrid VLMs (arXiv:2612.22581)
+
+**Key Idea:** Age-tiered KV budget allocation with dual-score token selection per tier.
+
+**Architecture:** Qwen3.5-9B hybrid backbone (24 Gated DeltaNet + 8 full-attention layers).
+
+**Memory Layout:**
+- 16 sink tokens + recent window (W=2048) + history buffer (H=1024) = 3,088 KV tokens at 96.5 MiB
+- Total persistent memory bounded at 146 MiB (including 49.5 MiB recurrent/convolution states)
+
+**Age Tiers (three fixed tiers based on time since window exit):**
+- Tier 1: 0‑300 s ≈ 5 min recent history
+- Tier 2: 300‑900 s ≈ 5‑15 min intermediate
+- Tier 3: ≥900 s ≈ 15+ min distant history
+
+**Budget Allocation:** Equal quotas across tiers (342/341/341 tokens when H=1024), using largest‑remainder method. Tiers short of candidates release unused quota to remaining tiers.
+
+**Within‑Tier Dual‑Score Selection:**
+1. **Exposure‑normalized attention:** $a_i = A_i / n_i$ (accumulated attention normalized by exposure count)
+2. **Recurrent‑state write magnitude:** $s_i = \frac{1}{L}\sum_{l=1}^L \log\!\bigl(1 + \beta_i^{(l)}\|v_i^{(l)} - \hat{S}_i^{(l)\top}k_i^{(l)}\|\| \bigr)$ (gated residual norm averaged over 24 GDN layers)
+3. **Dual‑score selection:** First select $m_k = \lceil\rho h_k\rceil$ tokens by attention ($\rho=0.5$), then fill remaining slots by write magnitude, excluding already‑selected tokens.
+
+**Key Results:**
+- 67.1 % on Video‑MME, 69.9 % M‑Avg on MLVU (best or tied best across 7 benchmarks)
+- 18.3× compression on DelayRecall, 8.2× on CG‑Bench subset to retain 90 % full‑KV accuracy
+- Outperforms strongest baseline by 3.0‑4.5 pp on CG‑Bench/LVBench
+- Memory/latency constant over 3‑hour streams (vs full KV growing to 11.7 GiB)
+- Same settings transfer to Qwen3.5‑4B without retuning
+
+**Ablation Evidence (Table 6):**
+- Without history KV → sliding‑window only, accuracy drops 10.3‑36.7 pp
+- Without write magnitude → −14.0 pp on DelayRecall (novel‑clip evidence loss)
+- Without attention → −2.2 pp on LVBench (continuous‑video evidence loss)
+- Without age tiers → −5.0 pp (distant past compressed to zero)
+- Full Varve → 54.28 held‑out accuracy
+
+**Why It Matters:** First method to explicitly budget historical memory across age ranges rather than letting importance scores dominate. The tiered approach guarantees every age range receives a share, so no time period is ever compressed to zero, with resolution decreasing gracefully for older history.

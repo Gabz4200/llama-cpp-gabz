@@ -1,0 +1,11 @@
+# InfiniPot-V (arXiv:2506.15745 PDF, NeurIPS 2025)
+
+**Paper:** KV cache compression for streaming video understanding; official code at aiha-lab/InfiniPot-V.
+
+**Key Contributions:**
+- Memory‑constrained KV cache compression for streaming video.
+- Evaluated on Qwen2.5‑VL‑7B, 20 s burned‑in captions occupy 84 % of 8 s memory, lowering accuracy from 79.4 % → 58.3 %.
+- Temporal quotas improve worst accuracy from 42.2 % → 73.3–76.1 % across 5 stressors, 3 models, 2 budgets.
+- Exceeds InfiniPot‑V by 6.1–16.7 % on two of three models.
+
+**Why It Matters:** Focuses on memory‑constrained KV cache compression for streaming video; temporal allocation is primary robustness control, secrecy reserved for adversarial predictability.

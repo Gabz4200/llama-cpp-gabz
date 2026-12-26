@@ -1,0 +1,7 @@
+### 4. Critical `llama.cpp` reality check
+
+**None of these eviction papers work out of the box in stock `llama.cpp` or PrismML's fork:**
+
+* `--context-shift` is disabled for Qwen3.5 hybrid/recurrent contexts, and partial `seq_rm` fails on recurrent layers.
+* Fused GDN kernels do not expose per-chunk state drift deltas (`S_t - S_{t-1}`) to application code.
+* Note on mismatch in the quoted papers: **`DeltaS`, `Varve`, and `KeyMem` are all streaming-video benchmarks**. If your `Ternary-Bonsai-2-2B` target is text/chat/agent/Discord (`Lola`) rather than continuous video frames, `DeltaS` has **not** been validated against `GateSight` or simple sink + recency eviction on text recall—benchmark it before assuming paper video gains transfer.

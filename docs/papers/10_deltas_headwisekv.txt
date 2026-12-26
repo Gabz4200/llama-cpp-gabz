@@ -1,0 +1,45 @@
+# DeltaS & HeadWiseKV Notes
+
+## DeltaS (arXiv:2609.27470)
+
+**Paper:** DeltaS: Reading the Gated Linear Attention State for KV Cache Eviction in Streaming Video (arXiv:2609.27470)
+
+**Core Idea:** DeltaS scores each video chunk by its normalized net state change ΔS and prioritizes KV entries from higher-scoring chunks. Uses Gated DeltaNet (GDN) or Kimi Delta Attention (KDA) to compute ΔS without extra forward passes.
+
+**Technical Highlights:**
+- ΔS = normalized net state change (chunk state after processing minus before)
+- Signal computation cost: only 1.9% of chunk forward‑pass time on Qwen3.5‑9B
+- Works without retraining; training‑free
+- Achieves 1.6‑5.0 pp accuracy gains on long‑video benchmarks (DelayRecall, CG‑Bench, LVBench)
+- Retains 90 % of full‑KV accuracy at 18.3× compression on DelayRecall and 8.2× on CG‑Bench subset
+- Memory budget: 146 MiB persistent memory (KV + 49.5 MiB recurrent/convolution states)
+
+**Key Results:**
+- Best average accuracy across 7 benchmarks (first or second place)
+- Outperforms strongest baseline by 2.0‑4.5 pp on CG‑Bench and LVBench
+- Memory sweeps show graceful degradation; accuracy stays constant over hours
+- Works on Qwen3.5‑4B without retuning
+
+**Repo:** https://github.com/MaumAI-Company/DeltaS
+
+## HeadWiseKV (arXiv:2609.02029)
+
+**Paper:** HeadWiseKV: Budgeted Per‑KV‑Head Residency for Hybrid Long‑Context LLMs (arXiv:2609.02029)
+
+**Core Idea:** Assign each physical KV head a static, multilevel history window, making cache demand predictable before serving. Formulates allocation as restricted operational rate‑distortion problem; proposes SeqCalib as core policy‑generation algorithm that processes layers in execution order and conditions decisions on lower‑layer deployment policies.
+
+**Technical Highlights:**
+- Static per‑head history windows → predictable cache demand
+- SeqCalib processes layers in execution order, conditioning each decision on lower‑layer policy used at deployment
+- Grouped‑cache runtime materializes selected policy as actual per‑head KV residency (not a mask)
+- Reduces sampled peak device memory by 8.59% at 112K tokens
+- Extends verified successful context from 114K → 161K tokens
+
+**Results:**
+- Retains near‑Full‑KV quality on RULER and LoCoMo benchmarks
+- 8.59% memory reduction at 112K tokens; 161K context extension
+- No retraining required; training‑free
+
+**Repo:** https://github.com/Tylogi/headwise-kv
+
+**Why It Matters:** Both DeltaS and HeadWiseKV focus on efficient KV cache management in hybrid models without learned eviction modules. DeltaS targets streaming video with age‑tiered allocation; HeadWiseKV targets per‑head static residency for long‑context LLMs. Together they address complementary bottlenecks: temporal monopolization (KeyMem, Varve) vs per‑head cache predictability (HeadWiseKV).
