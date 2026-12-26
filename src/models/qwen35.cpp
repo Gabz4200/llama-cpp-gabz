@@ -527,9 +527,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
                                       !gdn_rpl && (cparams.n_rs_seq == 0 || !gdn_inplace_k1_only_env);
     const bool gdn_state_rows_metal = gdn_state_rows_env && gdn_state_rows_dev_ok && !gdn_state_inplace_dev_ok &&
                                       cparams.n_rs_seq > 0;
-    const bool gdn_state_rows       = gdn_state_inplace || gdn_state_rows_metal ||
-                                      (gdn_state_rows_env && gdn_state_rows_dev_ok && gdn_state_rows_safe &&
-                                       gdn_state_rows_path && !gdn_rpl);
+    const bool gdn_state_rows = gdn_state_inplace || gdn_state_rows_metal;
 
     ggml_tensor * state;
     if (gdn_rpl) {

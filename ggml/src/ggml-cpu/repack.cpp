@@ -27,7 +27,6 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <unordered_set>
 
 // move the pages of [start, end) to the NUMA node of the calling thread (best effort)
 static void ggml_repack_move_pages_to_local_node(const void * start, const void * end) {
@@ -5301,17 +5300,15 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 #if defined(__linux__)
         // with NUMA the split is static and threads are bound to nodes: keep each thread's rows of this
         // weight on its node (done once per weight and thread count, the repack itself ran on one thread)
+        const size_t row_stride = std::is_same<BLOC_TYPE, block_ptq1_0>::value ? ggml_row_size(GGML_TYPE_PQ2_0, ne00) : nb01;
         if (disable_chunking && nchunk1 == 1 && ith < nchunk0) {
-            static thread_local std::unordered_set<uintptr_t> placed;
-            if (placed.insert((uintptr_t) src0->data ^ ((uintptr_t) nth << 48)).second) {
-                int64_t r0 = dr0 * ith;
-                int64_t r1 = MIN(r0 + dr0, nr0);
-                r0 = (r0 % NB_COLS) ? r0 + NB_COLS - (r0 % NB_COLS) : r0;
-                r1 = (r1 % NB_COLS) ? r1 + NB_COLS - (r1 % NB_COLS) : r1;
-                r1 = MIN(r1, ne01);
-                if (r0 < r1) {
-                    ggml_repack_move_pages_to_local_node((const char *) src0->data + r0 * nb01, (const char *) src0->data + r1 * nb01);
-                }
+            int64_t r0 = dr0 * ith;
+            int64_t r1 = MIN(r0 + dr0, nr0);
+            r0 = (r0 % NB_COLS) ? r0 + NB_COLS - (r0 % NB_COLS) : r0;
+            r1 = (r1 % NB_COLS) ? r1 + NB_COLS - (r1 % NB_COLS) : r1;
+            r1 = MIN(r1, ne01);
+            if (r0 < r1) {
+                ggml_repack_move_pages_to_local_node((const char *) src0->data + r0 * row_stride, (const char *) src0->data + r1 * row_stride);
             }
         }
 #endif

@@ -7316,7 +7316,18 @@ static bool ggml_vk_fwht_supported(const vk_device & device, const ggml_tensor *
         return false;
     }
 
-    return ggml_is_contiguous(src1) && ggml_is_contiguous(dst);
+    // SYCL-parity shape checks: 2-D square rotation (n x n), src/dst same shape
+    if (src1->ne[0] != src1->ne[1] || src1->ne[2] != 1 || src1->ne[3] != 1) {
+        return false;
+    }
+    if (dst->ne[0] != src1->ne[0] || dst->ne[1] != src1->ne[1] || dst->ne[2] != src1->ne[2] || dst->ne[3] != src1->ne[3]) {
+        return false;
+    }
+    if (!ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+
+    return true;
 }
 
 bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor * dst) {
