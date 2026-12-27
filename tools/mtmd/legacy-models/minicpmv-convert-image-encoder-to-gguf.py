@@ -407,7 +407,6 @@ import argparse
 import json
 import re
 
-import numpy as np
 from gguf import *
 from transformers.models.idefics2.modeling_idefics2 import Idefics2VisionTransformer
 from transformers.models.idefics2.configuration_idefics2 import Idefics2VisionConfig
