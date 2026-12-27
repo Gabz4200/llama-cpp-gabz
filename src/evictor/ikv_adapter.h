@@ -2,8 +2,8 @@
 #define LLAMA_EVICTOR_IKV_ADAPTER_H
 
 #include <cstdint>
-#include <vector>
 #include <string>
+#include <vector>
 
 namespace evictor {
 
@@ -33,7 +33,7 @@ struct CellSpan {
 // llama_context) implement the pure virtual methods; query helpers carry
 // safe default implementations.
 class IKVAdapter {
-public:
+  public:
     virtual ~IKVAdapter() = default;
 
     // Number of KV entries currently in use.
@@ -56,7 +56,11 @@ public:
     virtual bool compact_keep_ranges(const std::vector<CellSpan> & survivors) = 0;
 
     // Read the unrotated K unit for a cell into out_unit[256]. Returns norm.
-    virtual float read_k_unrot_unit(const void * k_data, int64_t offset, int head, float scale, float out_unit[256]) = 0;
+    virtual float read_k_unrot_unit(const void * k_data,
+                                    int64_t      offset,
+                                    int          head,
+                                    float        scale,
+                                    float        out_unit[256]) = 0;
 
     // Read the unrotated K for cell at a seq index into out_unit[256].
     // Returns the norm/r value.
@@ -84,6 +88,6 @@ public:
     virtual std::string token_text(int32_t cell_id) const { return ""; }
 };
 
-} // namespace evictor
+}  // namespace evictor
 
-#endif // LLAMA_EVICTOR_IKV_ADAPTER_H
+#endif  // LLAMA_EVICTOR_IKV_ADAPTER_H
