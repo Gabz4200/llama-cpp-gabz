@@ -524,15 +524,6 @@ struct common_params {
     enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
     enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
 
-    // Phase 6 ablation variables for the evictor (one variable at a time).
-    // Values are documented with each CLI flag; defaults are the current config.
-    std::string evictor_nestedkiv_dims      = "64-255"; // "64-255" | "full-256"
-    std::string evictor_nestedkiv_pool      = "blend";  // "blend" | "p90"
-    std::string evictor_nestedkiv_head_fusion = "max";  // "max" | "weighted"
-    std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
-    std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
-    std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
-
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;
     struct common_params_diffusion   diffusion;

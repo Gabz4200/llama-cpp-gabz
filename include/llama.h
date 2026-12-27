@@ -11,9 +11,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
-#ifdef __cplusplus
-#include <string>
-#endif
 
 #ifdef LLAMA_SHARED
 #    if defined(_WIN32) && !defined(__MINGW32__)
@@ -390,16 +387,6 @@ extern "C" {
         enum llama_pooling_type      pooling_type;      // whether to pool (sum) embedding results by sequence id
         enum llama_attention_type    attention_type;    // attention type to use for embeddings
         enum llama_flash_attn_type   flash_attn_type;   // when to enable Flash Attention
-
-#ifdef __cplusplus
-        // Phase 6 ablation variables for the evictor (one variable at a time).
-        std::string evictor_nestedkiv_dims      = "64-255"; // "64-255" | "full-256"
-        std::string evictor_nestedkiv_pool      = "blend";  // "blend" | "p90"
-        std::string evictor_nestedkiv_head_fusion = "max";  // "max" | "weighted"
-        std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
-        std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
-        std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
-#endif
 
         // ref: https://github.com/ggml-org/llama.cpp/pull/2054
         float    rope_freq_base;   // RoPE base frequency, 0 = from model

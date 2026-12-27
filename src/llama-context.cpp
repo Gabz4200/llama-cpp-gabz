@@ -18,16 +18,10 @@
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama.h"
-#include "evictor/ikv_adapter_llama.h"
-#include "evictor/evictor.h"
-
-#include <algorithm>
-#include <cstdint>
 
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -543,36 +537,6 @@ llama_context::llama_context(
                 }
             }
         }
-    }
-
-    // Phase 4: attach the isolated evictor to the attention (KV) cache so the hard cap
-    // (used_kv + n_new <= n_ctx, hard-coded 8196) is enforced on every decode.
-    if (!hparams.vocab_only && memory) {
-        evict_adapter_ = std::make_unique<evictor::IKVAdapterLlama>(this);
-        evictor::EvictorConfig ecfg;
-        ecfg.n_ctx = std::min<uint32_t>(cparams.n_ctx, 8196u);
-        // never allow the logical cap above the physical attention-cache cell count
-        if (evict_adapter_->n_cells() > 0) {
-            ecfg.n_ctx = std::min<uint32_t>({ecfg.n_ctx, evict_adapter_->n_cells()});
-        }
-        // Phase 6 ablation variables (one at a time; defaults are the current config).
-        ecfg.nestedkiv_dims = (params.evictor_nestedkiv_dims == "full-256")
-                                ? evictor::EvictorConfig::DimsMode::full_256
-                                : evictor::EvictorConfig::DimsMode::k64_255;
-        ecfg.nestedkiv_pool = (params.evictor_nestedkiv_pool == "p90")
-                                ? evictor::EvictorConfig::PoolMode::p90
-                                : evictor::EvictorConfig::PoolMode::blend;
-        ecfg.nestedkiv_head_fusion = (params.evictor_nestedkiv_head_fusion == "weighted")
-                                         ? evictor::EvictorConfig::HeadFusion::weighted
-                                         : evictor::EvictorConfig::HeadFusion::max;
-        ecfg.rp_entity_bonus = (float)std::atof(params.evictor_rp_entity_bonus.c_str());
-        ecfg.user_turn_mult = (float)std::atof(params.evictor_user_turn_mult.c_str());
-        ecfg.kv_quant = (params.evictor_kv_quant == "q4_0")
-                            ? evictor::EvictorConfig::KQuant::q4_0
-                            : evictor::EvictorConfig::KQuant::q8_0;
-        // Control: pure PRNG scorer (Random control baseline); set via env, no CLI flag.
-        ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
-        evictor_ = std::make_unique<evictor::Evictor>(ecfg, *evict_adapter_);
     }
 
     // init backends
@@ -2382,35 +2346,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // handle any pending shifts/copies
     memory_update(false);
 
-    // Phase 4 hard-cap skeleton: never let a decode exceed the hard cap
-    // (used_kv + n_new <= n_ctx, capped at 8196). Drop oldest non-sink/card cells
-    // to make room before the cache searches for a slot.
-    if (evictor_ && evictor_hotpath_) {
-        const uint32_t n_ctx_cap = std::min<uint32_t>({cparams.n_ctx, 8196u, evict_adapter_->n_cells()});
-        if (evictor_->used_kv() != evict_adapter_->used_kv()) {
-            LLAMA_LOG_INFO("evictor: bookkeeping divergence (logical=%u physical=%u), resyncing",
-                           evictor_->used_kv(), evict_adapter_->used_kv());
-            evictor_->resync_from_adapter();
-        }
-        if (evictor_->used_kv() + n_tokens_all > n_ctx_cap) {
-            const uint32_t logical_before = evictor_->used_kv();
-            const uint32_t physical_before = evict_adapter_->used_kv();
-            evictor_->evict_to_free(n_tokens_all, true);
-            const uint32_t logical_after = evictor_->used_kv();
-            const uint32_t physical_after = evict_adapter_->used_kv();
-            LLAMA_LOG_INFO("evictor: evict n_new=%u dropped=%u logical %u->%u physical %u->%u cap=%u compactions=%u",
-                    n_tokens_all, evictor_->last_dropped_tokens(),
-                    logical_before, logical_after, physical_before, physical_after, n_ctx_cap,
-                    evictor_->compaction_step());
-        }
-        if (evict_adapter_->used_kv() + n_tokens_all > n_ctx_cap) {
-            const uint32_t excess = evict_adapter_->used_kv() + n_tokens_all - n_ctx_cap;
-            LLAMA_LOG_ERROR("evictor: hard-cap safety net dropping %u cells", excess);
-            evict_adapter_->drop_oldest(excess, 0);
-            evictor_->resync_from_adapter();
-        }
-    }
-
     llama_memory_context_ptr mctx;
 
     while (true) {
@@ -2496,11 +2431,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     int64_t n_outputs_prev = 0;
     int64_t n_tokens_prev  = 0;
-    std::vector<int32_t> all_tokens; // parallel to the cells recorded by the evictor
 
     do {
         const auto & ubatch = mctx->get_ubatch();
-        all_tokens.insert(all_tokens.end(), ubatch.token, ubatch.token + ubatch.n_tokens);
 
         // count the outputs in this ubatch
         {
@@ -2801,18 +2734,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // wait for the computation to finish (automatically done when obtaining the model output)
     //synchronize();
-
-    // record the decoded batch in the evictor so the next turn can evict from real cells
-    if (evictor_ && evictor_hotpath_) {
-        auto cells = evict_adapter_->take_last_batch_cells();
-        if (cells.size() == n_tokens_all) {
-            evictor_->record_batch(cells, &all_tokens);
-        } else {
-            LLAMA_LOG_ERROR("evictor: batch cells %u != tokens %u, resyncing",
-                static_cast<unsigned int>(cells.size()), n_tokens_all);
-            evictor_->resync_from_adapter();
-        }
-    }
 
     return 0;
 }
@@ -4659,12 +4580,6 @@ llama_context_params llama_context_default_params() {
         /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
         /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
         /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
-        /*.evictor_nestedkiv_dims      =*/ "64-255",
-        /*.evictor_nestedkiv_pool      =*/ "blend",
-        /*.evictor_nestedkiv_head_fusion =*/ "max",
-        /*.evictor_rp_entity_bonus     =*/ "0",
-        /*.evictor_user_turn_mult      =*/ "1.0",
-        /*.evictor_kv_quant            =*/ "q8_0",
         /*.rope_freq_base              =*/ 0.0f,
         /*.rope_freq_scale             =*/ 0.0f,
         /*.yarn_ext_factor             =*/ -1.0f,

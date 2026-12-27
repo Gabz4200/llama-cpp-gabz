@@ -1786,13 +1786,6 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.pooling_type      = params.pooling_type;
     cparams.attention_type    = params.attention_type;
     cparams.flash_attn_type   = params.flash_attn_type;
-    // Phase 6 ablation variables for the evictor (one variable at a time).
-    cparams.evictor_nestedkiv_dims      = params.evictor_nestedkiv_dims;
-    cparams.evictor_nestedkiv_pool      = params.evictor_nestedkiv_pool;
-    cparams.evictor_nestedkiv_head_fusion = params.evictor_nestedkiv_head_fusion;
-    cparams.evictor_rp_entity_bonus     = params.evictor_rp_entity_bonus;
-    cparams.evictor_user_turn_mult      = params.evictor_user_turn_mult;
-    cparams.evictor_kv_quant            = params.evictor_kv_quant;
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
     cparams.offload_kqv       = !params.no_kv_offload;
