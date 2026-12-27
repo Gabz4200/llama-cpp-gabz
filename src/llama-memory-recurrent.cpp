@@ -53,12 +53,22 @@ static ggml_backend_buffer_t rs_alloc_lazy_zero_host_buffer(
 
     ggml_tallocr talloc = ggml_tallocr_new(buf);
     for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-        if (t->data == nullptr && t->view_src == nullptr) {
-            if (ggml_tallocr_alloc(&talloc, t) != GGML_STATUS_SUCCESS) {
+        if (t->data == nullptr) {
+            if (t->view_src == nullptr) {
+                if (ggml_tallocr_alloc(&talloc, t) != GGML_STATUS_SUCCESS) {
+                    ggml_backend_buffer_free(buf);
+                    munmap(ptr, size);
+                    return nullptr;
+                }
+            } else if (t->buffer == nullptr && ggml_backend_view_init(t) != GGML_STATUS_SUCCESS) {
                 ggml_backend_buffer_free(buf);
                 munmap(ptr, size);
                 return nullptr;
             }
+        } else if (t->view_src != nullptr && t->buffer == nullptr && ggml_backend_view_init(t) != GGML_STATUS_SUCCESS) {
+            ggml_backend_buffer_free(buf);
+            munmap(ptr, size);
+            return nullptr;
         }
     }
 
@@ -238,50 +248,73 @@ llama_memory_recurrent::llama_memory_recurrent(
     static const bool rs_eager_zero = getenv("LLAMA_RS_EAGER_ZERO") != nullptr;
 #endif
 
-    for (auto & [buft, ctx] : ctx_map) {
-        ggml_backend_buffer_t buf  = nullptr;
-        bool                  lazy = false;
+    ctxs_bufs.reserve(ctx_map.size());
+    mmaps.reserve(ctx_map.size());
+    try {
+        for (auto & [buft, ctx] : ctx_map) {
+            ggml_backend_buffer_t buf  = nullptr;
+            bool                  lazy = false;
+            void *                ptr  = nullptr;
+            size_t                size = 0;
 
+            if (hparams.no_alloc) {
+                buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
+                if (!buf) {
+                    throw std::runtime_error("failed to allocate dummy buffer for rs cache");
+                }
+                for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
+                    t->buffer = buf;
+                }
+            } else {
 #ifdef __linux__
-        if (!rs_eager_zero && buft == ggml_backend_cpu_buffer_type()) {
-            void * ptr  = nullptr;
-            size_t size = 0;
-            buf = rs_alloc_lazy_zero_host_buffer(ctx.get(), buft, &ptr, &size);
-            if (buf) {
-                mmaps.push_back({ buf, ptr, size });
-                lazy = true;
-            }
-        }
+                if (!rs_eager_zero && buft == ggml_backend_cpu_buffer_type()) {
+                    buf = rs_alloc_lazy_zero_host_buffer(ctx.get(), buft, &ptr, &size);
+                    lazy = buf != nullptr;
+                }
 #endif
-        if (!buf) {
-            buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
-            if (!buf) {
-                throw std::runtime_error("failed to allocate buffer for rs cache");
+                if (!buf) {
+                    buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
+                    if (!buf) {
+                        throw std::runtime_error("failed to allocate buffer for rs cache");
+                    }
+                    ggml_backend_buffer_clear(buf, 0);
+                }
             }
-            ggml_backend_buffer_clear(buf, 0);
+            LLAMA_LOG_INFO("%s: %10s RS buffer size = %8.2f MiB%s\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
+                    lazy ? " (anonymous mmap, lazily zeroed)" : "");
+            ctxs_bufs.emplace_back(std::move(ctx), buf);
+            if (lazy) {
+                mmaps.push_back({ buf, ptr, size });
+            }
         }
-        LLAMA_LOG_INFO("%s: %10s RS buffer size = %8.2f MiB%s\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
-                lazy ? " (anonymous mmap, lazily zeroed)" : "");
-        ctxs_bufs.emplace_back(std::move(ctx), buf);
-    }
 
-    if (is_empty()) {
-        if (n_rs_seq > 0) {
-            n_rs_seq = 0;
-            LLAMA_LOG_INFO("%s: disabling rollback snapshots because the memory module is empty\n", __func__);
+        if (is_empty()) {
+            if (n_rs_seq > 0) {
+                n_rs_seq = 0;
+                LLAMA_LOG_INFO("%s: disabling rollback snapshots because the memory module is empty\n", __func__);
+            }
         }
-    }
 
-    {
-        const size_t memory_size_r = size_r_bytes();
-        const size_t memory_size_s = size_s_bytes();
-        const size_t memory_size_p = size_p_bytes();
+        {
+            const size_t memory_size_r = size_r_bytes();
+            const size_t memory_size_s = size_s_bytes();
+            const size_t memory_size_p = size_p_bytes();
 
-        LLAMA_LOG_INFO("%s: size = %7.2f MiB (%6u cells, %3d layers, %2u seqs %2u rs_seq), R (%s): %7.2f MiB, S (%s): %7.2f MiB, P (%s): %7.2f MiB\n", __func__,
-                (float)(memory_size_r + memory_size_s + memory_size_p) / (1024.0f * 1024.0f), mem_size, n_layer, n_seq_max, n_rs_seq,
-                ggml_type_name(type_r), (float)memory_size_r / (1024.0f * 1024.0f),
-                ggml_type_name(type_s), (float)memory_size_s / (1024.0f * 1024.0f),
-                ggml_type_name(type_r), (float)memory_size_p / (1024.0f * 1024.0f));
+            LLAMA_LOG_INFO("%s: size = %7.2f MiB (%6u cells, %3d layers, %2u seqs %2u rs_seq), R (%s): %7.2f MiB, S (%s): %7.2f MiB, P (%s): %7.2f MiB\n", __func__,
+                    static_cast<float>(memory_size_r + memory_size_s + memory_size_p) / (1024.0f * 1024.0f), mem_size, n_layer, n_seq_max, n_rs_seq,
+                    ggml_type_name(type_r), static_cast<float>(memory_size_r) / (1024.0f * 1024.0f),
+                    ggml_type_name(type_s), static_cast<float>(memory_size_s) / (1024.0f * 1024.0f),
+                    ggml_type_name(type_r), static_cast<float>(memory_size_p) / (1024.0f * 1024.0f));
+        }
+    } catch (...) {
+        ctxs_bufs.clear();
+#ifdef __linux__
+        for (const auto & m : mmaps) {
+            munmap(m.ptr, m.size);
+        }
+        mmaps.clear();
+#endif
+        throw;
     }
 }
 
@@ -290,7 +323,9 @@ llama_memory_recurrent::~llama_memory_recurrent() {
     ctxs_bufs.clear();
 #ifdef __linux__
     for (const auto & m : mmaps) {
-        munmap(m.ptr, m.size);
+        if (munmap(m.ptr, m.size) != 0) {
+            LLAMA_LOG_WARN("%s: munmap of %zu bytes failed (%s)\n", __func__, m.size, strerror(errno));
+        }
     }
 #endif
     mmaps.clear();
@@ -1694,7 +1729,7 @@ bool llama_memory_recurrent_context::rs_inplace_ok(uint32_t n_seqs) const {
     // gathered path.
     for (uint32_t i = 0; i < n_seqs; ++i) {
         const uint32_t cell_idx = mem->head + i;
-        if (mem->cells[cell_idx].src0 != (int32_t) cell_idx) {
+        if (mem->cells[cell_idx].src0 != static_cast<int32_t>(cell_idx)) {
             return false;
         }
     }
