@@ -168,6 +168,15 @@ public:
 
     std::vector<uint32_t> get_layer_ids() const;
     ggml_tensor * get_k_storage(int32_t il) const;
+    ggml_tensor * get_v_storage(int32_t il) const;
+
+    // Slot infos from the most recent prepare(), in ubatch order. The evictor
+    // adapter maps decoded tokens to physical cells through these (single-stream).
+    const std::vector<slot_info> & last_sinfos() const { return last_sinfos_; }
+    // Concatenate the per-ubatch cell indices in token order; clears the cache.
+    // Returns empty when the cache is multi-stream or no prepare() has run.
+    std::vector<uint32_t> take_last_batch_cells();
+    void clear_last_sinfos();
 
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
 
@@ -277,6 +286,9 @@ public:
 private:
     const llama_model & model;
     const llama_hparams & hparams;
+
+    // slot infos from the most recent prepare(), for the evictor adapter
+    std::vector<slot_info> last_sinfos_;
 
     struct kv_layer {
         // layer index in the model

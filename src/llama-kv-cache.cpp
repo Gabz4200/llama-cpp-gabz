@@ -978,6 +978,11 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
         return {};
     }
 
+    // remember the real cell mapping for the adapter's decode_slice / hot-path
+    // bookkeeping; prepare() rolls the cell metadata back, update() applies the
+    // same slot infos, so these indices are the ones written.
+    last_sinfos_ = res;
+
     return res;
 }
 
@@ -1172,7 +1177,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         // if we have enough unused cells before the current head ->
         //   better to start searching from the beginning of the cache, hoping to fill it
-        if (head_cur > cells.get_used() + 2*n_tokens) {
+        // also self-correct after compaction: head may point past the new used count
+        if (head_cur >= cells.get_used()) {
             head_cur = 0;
         }
 
@@ -1366,6 +1372,25 @@ bool llama_kv_cache::get_can_shift() const {
     return true;
 }
 
+std::vector<uint32_t> llama_kv_cache::take_last_batch_cells() {
+    std::vector<uint32_t> cells;
+
+    for (const auto & sinfo : last_sinfos_) {
+        if (sinfo.n_stream() != 1) {
+            last_sinfos_.clear();
+            return {}; // multi-stream: cells are not globally comparable
+        }
+        cells.insert(cells.end(), sinfo.idxs[0].begin(), sinfo.idxs[0].end());
+    }
+
+    last_sinfos_.clear();
+    return cells;
+}
+
+void llama_kv_cache::clear_last_sinfos() {
+    last_sinfos_.clear();
+}
+
 uint32_t llama_kv_cache::get_size() const {
     const auto & cells = v_cells[seq_to_stream[0]];
 
@@ -1413,6 +1438,12 @@ ggml_tensor * llama_kv_cache::get_k_storage(int32_t il) const {
     const int32_t ikv = map_layer_ids.at(il);
 
     return layers[ikv].k;
+}
+
+ggml_tensor * llama_kv_cache::get_v_storage(int32_t il) const {
+    const int32_t ikv = map_layer_ids.at(il);
+
+    return layers[ikv].v;
 }
 
 const llama_kv_cells & llama_kv_cache::get_cells(llama_seq_id seq_id) const {
