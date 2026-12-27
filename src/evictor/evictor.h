@@ -19,6 +19,87 @@ static constexpr uint32_t MAX_CHUNK_TOK = 192;
 static constexpr uint32_t REPLY_RESERVE_R = 512;
 static constexpr float    EPS_MIN       = 1e-4f;
 
+// Maximum mem_attn layers tracked for multi-layer NestedKV stats.
+static constexpr uint32_t MAX_MEM_LAYERS = 6;
+
+// FP64 sufficient statistics per (layer, head) for NestedKV scoring.
+struct AnchorStats {
+    double  sum[6][2][192] = {};   // per-dim K sum, frozen at seal
+    double  count[6][2]    = {};   // number of (cell, layer) pairs with r > 0
+    double  mu[6][2][192]  = {};   // running mean (L2-normalised per-token K)
+    bool    dirty          = false; // stats need recompute after seal
+    uint32_t n_layers      = 0;   // number of mem_attn layers with data
+    uint32_t n_heads       = 2;   // KV heads (unit0, unit1)
+};
+
+// One sealed chunk of history cells with NestedKV sufficient stats.
+struct Chunk {
+    uint32_t start      = 0;   // first cell index
+    uint32_t n          = 0;   // token count
+    uint32_t token_count = 0;
+    float    raw_score[6][2] = {}; // per-layer, per-head raw score (Stage C)
+    float    recent_sum      = 0.0f; // running sum for recency boost
+    float    pending_s_c     = 0.0f; // pending score contribution
+    float    sum_k0[256]     = {};   // per-dim K sum (unit0, frozen at seal)
+    float    sum_k1[256]     = {};   // per-dim K sum (unit1)
+    float    r_max0          = 0.0f;
+    float    r_max1          = 0.0f;
+    uint64_t tokens          = 0;   // entity bonus accumulator
+    bool     stats_valid     = false;
+    Modality modality        = Modality::TEXT;
+    Role     role            = Role::USER;
+};
+
+// KeyMem bucket with capacity and token tracking.
+struct Bucket {
+    uint32_t id = 0;
+    uint32_t capacity = 0;
+    uint32_t token_count = 0;
+    uint32_t min_turn = 0;
+    uint32_t max_turn = 0;
+    bool sealed = false;
+};
+
+// KeyMem tier: ordered deque of buckets.
+struct Tier {
+    uint32_t max_buckets = 0;
+    std::vector<Bucket> buckets;
+    uint32_t used_tokens() const {
+        uint32_t t = 0;
+        for (const auto &b : buckets) t += b.token_count;
+        return t;
+    }
+};
+
+// KeyMem chain: modality-scoped bucket tiers (TextChain or VisChain).
+struct Chain {
+    Modality mod;
+    Tier tiers[4];
+    AnchorStats global_stats;
+};
+
+// KeyMem bucket accounting across chains.
+struct KeyMemBuckets {
+    static constexpr uint32_t TEXT_BUCKETS = 4;
+    static constexpr uint32_t VIS_BUCKETS  = 4;
+    static constexpr uint32_t TEXT_CAPS[TEXT_BUCKETS] = {1792, 1280, 1024, 768};
+    static constexpr uint32_t VIS_CAPS [VIS_BUCKETS]  = {192, 192, 192, 192};
+    static constexpr uint32_t TEXT_NOM   = 4864;
+    static constexpr uint32_t VIS_NOM    = 768;
+
+    uint32_t used_text[TEXT_BUCKETS]  = {};
+    uint32_t used_vis [VIS_BUCKETS]  = {};
+
+    void reset() {
+        for (auto &u : used_text) u = 0;
+        for (auto &u : used_vis)  u = 0;
+    }
+
+    // Bidirectional idle-lend: reclaim slack across chains.
+    bool lend(uint32_t &text_used, uint32_t text_cap,
+              uint32_t &vis_used,  uint32_t vis_cap);
+};
+
 struct EvictorConfig {
     // Ablation toggles (one variable at a time; see CLI flags --evictor-*).
     enum class DimsMode   { k64_255, full_256 };
@@ -39,43 +120,6 @@ struct EvictorConfig {
     KQuant     kv_quant             = KQuant::q8_0;
     bool       force_random         = false;
     float      eps_min              = EPS_MIN;
-};
-
-// One sealed chunk of history cells with NestedKV sufficient stats.
-struct Chunk {
-    uint32_t start      = 0;   // first cell index
-    uint32_t n          = 0;   // token count
-    uint32_t token_count = 0;
-    float    sum_k0[256]  = {};  // per-dim K sum (frozen at seal)
-    float    sum_k1[256]  = {};  // second KV head
-    float    r_max0       = 0.0f;
-    float    r_max1       = 0.0f;
-    uint64_t tokens       = 0;   // entity bonus accumulator
-    bool     stats_valid  = false;
-    Modality modality     = Modality::TEXT;
-    Role     role         = Role::USER;
-};
-
-// KeyMem bucket chain with bidirectional idle lending.
-struct KeyMemBuckets {
-    static constexpr uint32_t TEXT_BUCKETS = 4;
-    static constexpr uint32_t VIS_BUCKETS  = 4;
-    static constexpr uint32_t TEXT_CAPS[TEXT_BUCKETS] = {1792, 1280, 1024, 768};
-    static constexpr uint32_t VIS_CAPS [VIS_BUCKETS]  = {192, 192, 192, 192};
-    static constexpr uint32_t TEXT_NOM   = 4864;
-    static constexpr uint32_t VIS_NOM    = 768;
-
-    uint32_t used_text[TEXT_BUCKETS]  = {};
-    uint32_t used_vis [VIS_BUCKETS]  = {};
-
-    void reset() {
-        for (auto &u : used_text) u = 0;
-        for (auto &u : used_vis)  u = 0;
-    }
-
-    // Bidirectional idle-lend: reclaim slack across chains.
-    bool lend(uint32_t &text_used, uint32_t text_cap,
-              uint32_t &vis_used,  uint32_t vis_cap);
 };
 
 class Evictor {
@@ -118,8 +162,6 @@ public:
     const std::vector<Chunk> &t2() const { return t2_; }
     const std::vector<Chunk> &t3() const { return t3_; }
 
-    // Backward-compatible alias: chains() returns T0 (newest-first order,
-    // back() is the most recent chunk).
     const std::vector<Chunk> &chains() const { return t0_; }
 
     const KeyMemBuckets &buckets() const { return buckets_; }
