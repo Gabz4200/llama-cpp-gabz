@@ -7306,6 +7306,12 @@ static bool ggml_vk_fwht_supported(const vk_device & device, const ggml_tensor *
         return false;
     }
 
+    const ggml_tensor * rot = dst->src[0];
+    if (rot == nullptr || src1 == nullptr || rot->ne[0] != src1->ne[0] ||
+            rot->ne[1] != rot->ne[0] || rot->ne[2] != 1 || rot->ne[3] != 1) {
+        return false;
+    }
+
     const int idx = ggml_vk_fwht_pipeline_idx(src1->ne[0]);
     const bool src_f16 = src1->type == GGML_TYPE_F16;
     if (idx < 0 || (src_f16 ? device->pipeline_fwht_f16[idx] : device->pipeline_fwht_f32[idx]) == nullptr) {
@@ -7316,14 +7322,7 @@ static bool ggml_vk_fwht_supported(const vk_device & device, const ggml_tensor *
         return false;
     }
 
-    // SYCL-parity shape checks: 2-D square rotation (n x n), src/dst same shape
-    if (src1->ne[0] != src1->ne[1] || src1->ne[2] != 1 || src1->ne[3] != 1) {
-        return false;
-    }
-    if (dst->ne[0] != src1->ne[0] || dst->ne[1] != src1->ne[1] || dst->ne[2] != src1->ne[2] || dst->ne[3] != src1->ne[3]) {
-        return false;
-    }
-    if (!ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) {
+    if (!ggml_are_same_shape(src1, dst) || !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) {
         return false;
     }
 
