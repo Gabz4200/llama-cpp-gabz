@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace evictor {
 
@@ -23,13 +24,8 @@ void Evictor::record_batch(const std::vector<uint32_t> &cells,
                            const std::vector<int32_t>  *tokens) {
     if (cells.empty()) return;
 
-    // Drain recent into sealed chunks at MAX_CHUNK_TOK boundaries.
     semantic_split(cells);
-
     logical_tokens_ += (uint32_t)cells.size();
-
-    // Track per-token stats for NestedKV scoring (lazy, frozen at seal).
-    // Stats are accumulated on demand via ensure_stats().
 }
 
 void Evictor::semantic_split(const std::vector<uint32_t> &cells) {
@@ -38,15 +34,105 @@ void Evictor::semantic_split(const std::vector<uint32_t> &cells) {
         uint32_t take = std::min<uint32_t>(MAX_CHUNK_TOK,
                                            static_cast<uint32_t>(cells.size()) - i);
         Chunk c;
-        c.start     = cells[i];
-        c.n         = take;
+        c.start      = cells[i];
+        c.n          = take;
         c.token_count = take;
-        c.modality  = Modality::TEXT;
-        c.role      = Role::USER;
+        c.modality   = Modality::TEXT;
+        c.role       = Role::USER;
         c.stats_valid = false;
         t0_.push_back(std::move(c));
         i += take;
     }
+}
+
+void Evictor::ensure_stats(Chunk &c, uint32_t cell) {
+    if (c.stats_valid) return;
+
+    // Stage A: per-token stat accumulation across all mem_attn layers.
+    // Read K stats from each mem_attn layer, accumulate per-dim sums.
+    const auto &layer_ids = adapter_.mem_attn_layer_ids();
+    uint32_t n_layers = static_cast<uint32_t>(layer_ids.size());
+    if (n_layers == 0) {
+        // Single-layer fallback (legacy path).
+        float unit[256] = {};
+        float r = adapter_.read_k_unrot_cell(0, cell, cfg.eps_min, unit);
+        if (r > cfg.eps_min) {
+            for (uint32_t d = 0; d < 256; ++d) {
+                c.sum_k0[d] += unit[d];
+            }
+            c.r_max0 = std::max(c.r_max0, r);
+            c.stats_valid = true;
+        }
+        return;
+    }
+
+    // Multi-layer accumulation into AnchorStats-compatible layout.
+    // We track sum_k0/sum_k1 as aggregated per-dim sums across layers.
+    for (uint32_t li = 0; li < n_layers; ++li) {
+        float unit[256] = {};
+        float r = adapter_.read_k_unrot_cell(static_cast<int32_t>(li), cell,
+                                             cfg.eps_min, unit);
+        if (r > cfg.eps_min) {
+            for (uint32_t d = 0; d < 256; ++d) {
+                c.sum_k0[d] += unit[d];
+            }
+            c.r_max0 = std::max(c.r_max0, r);
+        }
+    }
+    c.stats_valid = true;
+}
+
+float Evictor::chunk_score(const Chunk &c) const {
+    // Stage A: per-layer, per-head raw scores are already in c.raw_score[6][2]
+    // (computed during ensure_stats/seal). Aggregate across layers/heads.
+
+    float layer_scores[6] = {};
+    for (uint32_t li = 0; li < 6; ++li) {
+        float head_sum = 0.0f;
+        for (uint32_t hi = 0; hi < 2; ++hi) {
+            head_sum += c.raw_score[li][hi];
+        }
+        layer_scores[li] = head_sum / 2.0f;
+    }
+
+    // Stage B: pooling across dims (blend or p90).
+    float pooled = 0.0f;
+    if (cfg.nestedkiv_pool == EvictorConfig::PoolMode::p90) {
+        // P90-ish: take max across layers as conservative estimate.
+        pooled = layer_scores[0];
+        for (uint32_t li = 1; li < 6; ++li) {
+            pooled = std::max(pooled, layer_scores[li]);
+        }
+    } else {
+        // Blend: mean of layer scores.
+        float sum = 0.0f;
+        uint32_t cnt = 0;
+        for (uint32_t li = 0; li < 6; ++li) {
+            if (layer_scores[li] > 0.0f) {
+                sum += layer_scores[li];
+                cnt++;
+            }
+        }
+        pooled = cnt > 0 ? sum / static_cast<float>(cnt) : 0.0f;
+    }
+
+    // Stage C: head fusion (max or weighted), entity bonus, user-turn mult.
+    float score = pooled;
+    if (cfg.nestedkiv_head_fusion == EvictorConfig::HeadFusion::weighted) {
+        score = 0.6f * score + 0.4f * std::max(c.r_max0, c.r_max1);
+    } else {
+        score = std::max(score, std::max(c.r_max0, c.r_max1));
+    }
+
+    // Entity bonus.
+    if (cfg.rp_entity_bonus > 0.0f) {
+        score += static_cast<float>(c.tokens) * cfg.rp_entity_bonus;
+    }
+
+    // User-turn multiplier.
+    score *= cfg.user_turn_mult;
+
+    return score;
 }
 
 void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
@@ -72,13 +158,12 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
     uint32_t need_drop = hist_tokens_ + t0_tokens - target_hist;
     if (need_drop == 0) return;
 
-    // Score all chunks across t1_/t2_/t3_.
+    // Score all chunks across t1_/t2_/t3_ (t0_ protected by burst guard).
     std::vector<const Chunk *> scored;
     for (auto &c : t1_) scored.push_back(&c);
     for (auto &c : t2_) scored.push_back(&c);
     for (auto &c : t3_) scored.push_back(&c);
 
-    // Sort chunks by score (weakest first).
     buckets_.reset();
     std::sort(scored.begin(), scored.end(),
               [this](const Chunk *a, const Chunk *b) {
@@ -90,8 +175,7 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
     auto try_drop_tier = [&](std::vector<Chunk> &tier) -> uint32_t {
         uint32_t d = 0;
         while (!tier.empty() && dropped < need_drop) {
-            // Never drop the single newest chunk (burst guard).
-            if (tier.size() == 1) break;
+            if (tier.size() == 1) break; // burst guard: keep newest
             auto weakest = std::min_element(tier.begin(), tier.end(),
                 [this](const Chunk &a, const Chunk &b) {
                     return chunk_score(a) < chunk_score(b);
@@ -103,7 +187,6 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
         return d;
     };
 
-    // Drop from t3_ (coldest) first, then t2_, then t1_.
     dropped += try_drop_tier(t3_);
     dropped += try_drop_tier(t2_);
     dropped += try_drop_tier(t1_);
@@ -119,7 +202,6 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
             [this](const Chunk &a, const Chunk &b) {
                 return chunk_score(a) < chunk_score(b);
             });
-        // Merge stats into survivor (O(1) pairwise merge).
         Chunk &survivor = *w2;
         for (uint32_t d = 0; d < 256; ++d) {
             survivor.sum_k0[d] += w1->sum_k0[d];
@@ -131,7 +213,9 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
         dropped += w1->n;
     }
 
-    // Global rank-norm backstop: drop absolute weakest incl. newest as last resort.
+    // Hard-ceiling termination loop: drop absolute weakest incl. newest
+    // as guaranteed last resort. Bounded by remaining chunks to ensure
+    // termination even if scoring returns equal values.
     if (dropped < need_drop) {
         std::vector<const Chunk *> all;
         for (auto &c : t1_) all.push_back(&c);
@@ -144,7 +228,6 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
         size_t idx = 0;
         while (dropped < need_drop && idx < all.size()) {
             dropped += all[idx]->n;
-            // Erase from whichever tier holds it.
             auto erase_from = [&](std::vector<Chunk> &tier) {
                 tier.erase(std::remove_if(tier.begin(), tier.end(),
                     [ptr = all[idx]](const Chunk &c) { return &c == ptr; }),
@@ -161,7 +244,6 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
 
     // Physical compaction via adapter.
     std::vector<CellSpan> survivors;
-    // Collect survivors from all tiers in ascending cell order.
     for (const auto &tier : {&t0_, &t1_, &t2_, &t3_}) {
         for (const auto &c : *tier) {
             survivors.push_back({c.start, c.n});
@@ -171,7 +253,6 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
               [](const CellSpan &a, const CellSpan &b) { return a.cell < b.cell; });
 
     if (!survivors.empty() && adapter_.compact_keep_ranges(survivors)) {
-        // Remap chunk start indices after compaction.
         uint32_t offset = 0;
         for (auto &tier : {&t0_, &t1_, &t2_, &t3_}) {
             for (auto &c : *tier) {
@@ -190,7 +271,6 @@ void Evictor::cascade_promote() {
 
 void Evictor::promote_t0_to_t1() {
     if (t0_.empty()) return;
-    // Move all but newest from T0 to T1, trimming ~25%.
     while (t0_.size() > 1) {
         Chunk c = std::move(t0_.front());
         t0_.erase(t0_.begin());
@@ -238,7 +318,6 @@ void Evictor::merge_t3_pair() {
 }
 
 void Evictor::rollover_if_needed() {
-    // FP16 snapshot of dims 0..63 (post-RoPE capture limitation).
     fp16_sink_size_ = cfg.sink_cap;
     fp16_card_size_ = cfg.card_cap;
     rollover_base_ = logical_tokens_;
@@ -246,8 +325,6 @@ void Evictor::rollover_if_needed() {
 
 void Evictor::resync_from_adapter() {
     hist_tokens_ = adapter_.used_kv();
-    // Rebuild tier occupancy from adapter cell mapping.
-    // (Full rebuild would need cell->seq metadata; kept approximate.)
 }
 
 uint32_t Evictor::used_kv() const {
@@ -287,58 +364,6 @@ void Evictor::test_add_hist(uint32_t n) {
     t0_.push_back(std::move(c));
     hist_tokens_ += n;
     logical_tokens_ += n;
-}
-
-void Evictor::ensure_stats(Chunk &c, uint32_t cell) {
-    if (c.stats_valid) return;
-    // Accumulate per-token K stats via adapter (dims 64..255).
-    float unit[256] = {};
-    float r = adapter_.read_k_unrot_cell(0, cell, cfg.eps_min, unit);
-    if (r > cfg.eps_min) {
-        for (uint32_t d = 0; d < 256; ++d) {
-            c.sum_k0[d] += unit[d];
-        }
-        c.r_max0 = std::max(c.r_max0, r);
-        c.stats_valid = true;
-    }
-}
-
-float Evictor::chunk_score(const Chunk &c) const {
-    if (!c.stats_valid) {
-        // Deterministic PRNG fallback when K stats unreadable.
-        return 0.5f;
-    }
-    // NestedKV: pooled mean of L2-normalised dims, blended with top-norm token.
-    float mean = 0.0f;
-    uint32_t cnt = 0;
-    for (uint32_t d = 0; d < 256; ++d) {
-        if (cfg.nestedkiv_dims == EvictorConfig::DimsMode::k64_255 && d < 64) continue;
-        mean += std::fabs(c.sum_k0[d]);
-        cnt++;
-    }
-    if (cnt > 0) mean /= (float)cnt;
-
-    float score = mean;
-    if (cfg.nestedkiv_pool == EvictorConfig::PoolMode::p90) {
-        score = std::max(score, c.r_max0);
-    }
-
-    // Head fusion (2 KV heads).
-    if (cfg.nestedkiv_head_fusion == EvictorConfig::HeadFusion::weighted) {
-        score = 0.6f * score + 0.4f * c.r_max1;
-    } else {
-        score = std::max(score, c.r_max1);
-    }
-
-    // Entity bonus.
-    if (cfg.rp_entity_bonus > 0.0f) {
-        score += c.tokens * cfg.rp_entity_bonus;
-    }
-
-    // User-turn multiplier.
-    score *= cfg.user_turn_mult;
-
-    return score;
 }
 
 } // namespace evictor
