@@ -29,9 +29,6 @@ from torch.nn.init import _calculate_fan_in_and_fan_out
 from transformers.activations import ACT2FN
 from transformers.modeling_utils import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
-from transformers.utils import (
-    logging,
-)
 from transformers.utils import logging
 
 logger = logging.get_logger(__name__)
