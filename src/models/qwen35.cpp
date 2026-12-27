@@ -162,13 +162,13 @@ llama_model_qwen35::graph::graph(const llama_model & model, const llm_graph_para
             gdn_raw_gates_dev_ok     = false;
             break;
         }
+        // the cache-writing GDN op mutates one of its sources; only the CPU backend implements it
+        if (strcmp(reg_name, "CPU") != 0) {
+            gdn_state_inplace_dev_ok = false;
+        }
         // integrated GPUs (e.g. unified-memory CUDA devices) report IGPU, not GPU
         const bool is_gpu = ggml_backend_dev_type(ldev.dev) == GGML_BACKEND_DEVICE_TYPE_GPU ||
                             ggml_backend_dev_type(ldev.dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
-        if (is_gpu) {
-            // the cache-writing GDN op mutates one of its sources; only the CPU backend implements it
-            gdn_state_inplace_dev_ok = false;
-        }
         if (is_gpu && strcmp(reg_name, "MTL") != 0) {
             gdn_state_rows_dev_ok = false;
         }
@@ -526,7 +526,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     const bool gdn_state_inplace    = gdn_state_rows_env && gdn_state_inplace_dev_ok && inp->rs_inplace && fused_ok &&
                                       !gdn_rpl && (cparams.n_rs_seq == 0 || !gdn_inplace_k1_only_env);
     const bool gdn_state_rows_metal = gdn_state_rows_env && gdn_state_rows_dev_ok && !gdn_state_inplace_dev_ok &&
-                                      cparams.n_rs_seq > 0;
+                                      gdn_state_rows_safe && gdn_state_rows_path && !gdn_rpl;
     const bool gdn_state_rows = gdn_state_inplace || gdn_state_rows_metal;
 
     ggml_tensor * state;

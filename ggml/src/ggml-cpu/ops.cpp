@@ -11467,8 +11467,8 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
     // the attention scores only (state_out_base is unused in this mode).
     const bool      cache_write = ggml_get_op_params_i32(dst, 2) != 0;
     GGML_ASSERT(!cache_write || state_rows_idx != nullptr);
-    const int64_t * rows_out = cache_write ? (const int64_t *) dst->src[9]->data : nullptr;
-    float *         cache    = cache_write ? (float *) src_state->data : nullptr;
+    const int64_t * rows_out = cache_write ? static_cast<const int64_t *>(dst->src[9]->data) : nullptr;
+    float *         cache    = cache_write ? static_cast<float *>(src_state->data) : nullptr;
     const int64_t   mem_size = cache_write ? ggml_get_op_params_i32(dst, 3) : 1;
 
     // the legacy K > 1 path stages the state through a per-thread scratch; the
@@ -11525,7 +11525,7 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
             // of the same cell (pending rollback / freshly zeroed cell): copy it in
             // first -- distinct rows, so plain memcpy is safe.
             const int64_t row_out = rows_out[iv3];
-            GGML_ASSERT(row_out % mem_size == (int64_t) state_rows_idx[iv3] % mem_size);
+            GGML_ASSERT(row_out % mem_size == static_cast<int64_t>(state_rows_idx[iv3]) % mem_size);
             s_out = cache + row_out * state_row_size + iv1 * S_v * S_v;
             if (s_out != s_in) {
                 memcpy(s_out, s_in, S_v * S_v * sizeof(float));

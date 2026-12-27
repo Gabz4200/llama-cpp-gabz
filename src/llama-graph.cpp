@@ -4126,7 +4126,7 @@ ggml_tensor * llm_graph_context::build_rs_cache_view(
     // entered when every main row is the identity and the extra range below is
     // empty (rs_inplace_ok), which makes the ordering hazard described next
     // unreachable for it
-    GGML_ASSERT(!inplace || (inp->rs_inplace && n_rs == (uint32_t) n_seqs));
+    GGML_ASSERT(!inplace || (inp->rs_inplace && n_rs == static_cast<uint32_t>(n_seqs)));
 
     ggml_tensor * states = ggml_reshape_2d(ctx0, s, state_size, s->ne[1]);
 

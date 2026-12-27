@@ -551,7 +551,6 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
 
     const bool keep = cparams.n_rs_seq > 0;
 
-    GGML_ASSERT(state_rows == nullptr || keep || state_inplace); // Metal rows mode is a ring-path optimization
     GGML_ASSERT(!state_inplace || state_rows != nullptr);
 
     if (state_inplace) {
@@ -574,7 +573,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         ggml_tensor * write_rows = build_rs_write_rows(inp, K, n_seq_tokens, n_seqs);
 
         ggml_tensor * gdn_out = ggml_gated_delta_net_cache(ctx0, q, k, v, gg, bb, s, state_rows, write_rows,
-                (int) K, (int) mem_size);
+                static_cast<int>(K), static_cast<int>(mem_size));
         if (raw) {
             ggml_gated_delta_net_set_raw_gates(gdn_out, gdn_raw_dt_bias, gdn_raw_a);
         }
