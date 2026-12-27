@@ -12,6 +12,7 @@
 #include "arch-fallback.h"
 
 #include <cmath>
+#include <cerrno>
 #include <cstring>
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
@@ -32,22 +33,31 @@
 static void ggml_repack_move_pages_to_local_node(const void * start, const void * end) {
     unsigned cpu = 0;
     unsigned node = 0;
-    if (syscall(SYS_getcpu, &cpu, &node, NULL) != 0) {
+    if (syscall(SYS_getcpu, &cpu, &node, nullptr) != 0) {
         return;
     }
-    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
-    uintptr_t addr = (uintptr_t) start & ~(page - 1);
-    const uintptr_t stop = (uintptr_t) end;
+    const long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) {
+        return;
+    }
+    const uintptr_t page = static_cast<uintptr_t>(ps);
+    // only touch pages fully inside [start, end) so pages shared with other rows stay put
+    uintptr_t addr = (reinterpret_cast<uintptr_t>(start) + page - 1) & ~(page - 1);
+    const uintptr_t stop = reinterpret_cast<uintptr_t>(end) & ~(page - 1);
     void * pages[256];
     int nodes[256];
     int status[256];
     while (addr < stop) {
         int n = 0;
         for (; n < 256 && addr < stop; n++, addr += page) {
-            pages[n] = (void *) addr;
-            nodes[n] = (int) node;
+            pages[n] = reinterpret_cast<void *>(addr);
+            nodes[n] = static_cast<int>(node);
         }
-        syscall(SYS_move_pages, 0, (unsigned long) n, pages, nodes, status, 2 /* MPOL_MF_MOVE */);
+        const long ret = syscall(SYS_move_pages, 0, static_cast<unsigned long>(n), pages, nodes, status, 2 /* MPOL_MF_MOVE */);
+        if (ret < 0) {
+            GGML_LOG_DEBUG("%s: move_pages failed: %s\n", __func__, strerror(errno));
+            return;
+        }
     }
 }
 #endif
@@ -5306,9 +5316,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
             int64_t r1 = MIN(r0 + dr0, nr0);
             r0 = (r0 % NB_COLS) ? r0 + NB_COLS - (r0 % NB_COLS) : r0;
             r1 = (r1 % NB_COLS) ? r1 + NB_COLS - (r1 % NB_COLS) : r1;
+            r0 = MIN(r0, ne01);
             r1 = MIN(r1, ne01);
             if (r0 < r1) {
-                ggml_repack_move_pages_to_local_node((const char *) src0->data + r0 * row_stride, (const char *) src0->data + r1 * row_stride);
+                ggml_repack_move_pages_to_local_node(static_cast<const char *>(src0->data) + r0 * row_stride, static_cast<const char *>(src0->data) + r1 * row_stride);
             }
         }
 #endif
