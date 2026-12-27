@@ -4162,7 +4162,7 @@ class tinyBLAS_PTQ1_AVX {
         if (buf.size() < size_codes + size_cols + 32) {
             buf.resize(size_codes + size_cols + 32);
         }
-        uint8_t *   codes = (uint8_t *) (((uintptr_t) buf.data() + 31) & ~(uintptr_t) 31);
+        uint8_t *   codes = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(buf.data()) + 31) & ~static_cast<uintptr_t>(31));
         col_block * cols  = (col_block *) (codes + size_codes);
 
         // the threads claim (column block, row chunk) jobs in order, so each one stages a column block at most once
@@ -4232,8 +4232,8 @@ class tinyBLAS_PTQ1_AVX {
     // trit (3*v)>>8 in {0,1,2}
     static inline __m256i trit(__m256i v) {
         const __m256i vs = _mm256_xor_si256(v, _mm256_set1_epi8((char) 0x80));
-        const __m256i m1 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (85 ^ 0x80)));
-        const __m256i m2 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (170 ^ 0x80)));
+        const __m256i m1 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8(static_cast<char>(85 ^ 0x80)));
+        const __m256i m2 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8(static_cast<char>(170 ^ 0x80)));
         return _mm256_sub_epi8(_mm256_setzero_si256(), _mm256_add_epi8(m1, m2));
     }
 
@@ -4632,7 +4632,7 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
                 return false;
             }
             tinyBLAS_PTQ1_AVX tb{ params,      k,  (const block_ptq1_0 *) A, lda, (const block_q8_0 *) B, ldb,
-                                  (float *) C, ldc };
+                                  static_cast<float *>(C), ldc };
             tb.matmul(m, n);
             return true;
 #else
