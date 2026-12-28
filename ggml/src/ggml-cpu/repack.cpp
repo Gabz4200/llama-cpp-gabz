@@ -4532,9 +4532,14 @@ static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
     constexpr int nrows_interleaved = 4;
 
     block_pq2_0x4 *      dst = (block_pq2_0x4 *) t->data;
-    const block_ptq1_0 * src = (const block_ptq1_0 *) data;
     int                  nrow    = ggml_nrows(t);
     int                  nblocks = t->ne[0] / QK_PTQ1_0;
+
+    // src and dst may overlap (e.g. when the repack buffer is allocated from
+    // mmap'd memory), so copy the original data to a temporary buffer first.
+    std::vector<block_ptq1_0> src_buf((size_t) nrow * nblocks);
+    memcpy(src_buf.data(), data, data_size);
+    const block_ptq1_0 * src = src_buf.data();
 
     GGML_ASSERT(data_size == (size_t) nrow * nblocks * sizeof(block_ptq1_0));
 
