@@ -4,6 +4,11 @@
 // Rename `_generic` functions if no native implementation is available.
 // This effectively selects the generic implementation.
 
+#if defined(GGML_CPU_GENERIC) || !(defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64))
+#define ggml_gemv_q2_0_4x8_q8_0_generic ggml_gemv_q2_0_4x8_q8_0
+#define ggml_gemm_q2_0_4x8_q8_0_generic ggml_gemm_q2_0_4x8_q8_0
+#endif
+
 #if defined(GGML_CPU_GENERIC)
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
