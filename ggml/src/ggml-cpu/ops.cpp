@@ -10254,12 +10254,30 @@ static void ggml_compute_forward_ssm_conv_f32(
             for (int i1 = 0; i1 < ir; ++i1) {
                 // rowwise dot product
                 // NOTE: not using ggml_vec_dot_f32, because its sum is in double precision
+#if defined(__AVX2__) && defined(__FMA__)
+                // SIMD dot over d_conv (usually 4): same accumulation order as the scalar
+                // chain, one FMA per element, single horizontal add at the end
+                __m128 acc = _mm_setzero_ps();
+                int i0 = 0;
+                for (; i0 + 4 <= nc; i0 += 4) {
+                    __m128 sv = _mm_loadu_ps(s + i0 + i1*ncs);
+                    __m128 cv = _mm_loadu_ps(c + i0 + i1*nc);
+                    acc = _mm_fmadd_ps(sv, cv, acc);
+                }
+                float tmp[4];
+                _mm_storeu_ps(tmp, acc);
+                float sumf = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+                for (; i0 < nc; ++i0) {
+                    sumf += s[i0 + i1*ncs] * c[i0 + i1*nc];
+                }
+#else
                 float sumf = 0.0f;
 
                 // d_conv
                 for (int i0 = 0; i0 < nc; ++i0) {
                     sumf += s[i0 + i1*ncs] * c[i0 + i1*nc];
                 }
+#endif
                 x[i1] = sumf;
             }
         }
