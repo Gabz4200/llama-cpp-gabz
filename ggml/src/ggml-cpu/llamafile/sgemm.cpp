@@ -4625,8 +4625,10 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
         {
 #if defined(GGML_PTQ1_0_SGEMM_AVX2)
             static const bool enabled = [] {
+                // opt-in: the tiled path measured slower than vec_dot on Kaby Lake
+                // default off for speed, enable via env GGML_PTQ1_0_SGEMM=1
                 const char * e = getenv("GGML_PTQ1_0_SGEMM");
-                return !(e && e[0] == '0');
+                return e && e[0] == '1';
             }();
             if (!enabled || Btype != GGML_TYPE_Q8_0) {
                 return false;
