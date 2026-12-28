@@ -423,6 +423,14 @@ llama_context::llama_context(
             cparams.n_ctx =  cparams.n_ctx_seq * cparams.n_seq_max;
             LLAMA_LOG_WARN("%s: n_ctx is not divisible by n_seq_max - rounding down to %u\n", __func__, cparams.n_ctx);
         }
+
+        // The evictor enforces a hard cap of 8196 cells for the attention cache.
+        // To avoid OOM, clamp the KV cache allocation to this ceiling.
+        if (cparams.n_ctx_seq > 8196u) {
+            cparams.n_ctx_seq = 8196u;
+            cparams.n_ctx = cparams.n_ctx_seq * cparams.n_seq_max;
+            LLAMA_LOG_INFO("%s: n_ctx_seq capped to 8196 for evictor ceiling, n_ctx=%u\n", __func__, cparams.n_ctx);
+        }
     }
 
     LLAMA_LOG_INFO("%s: n_seq_max             = %u\n",   __func__, cparams.n_seq_max);

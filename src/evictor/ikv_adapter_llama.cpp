@@ -15,19 +15,11 @@ IKVAdapterLlama::IKVAdapterLlama(llama_context * ctx, llama_kv_cache * kv)
 }
 
 uint32_t IKVAdapterLlama::used_kv() const {
-    // Workaround: get_used() returns 0 after prepare() rollback.
-    // Count non-empty cells via !is_empty() scan instead.
     if (!kv_) {
         return 0;
     }
     const auto & cells = kv_->get_cells(0);
-    uint32_t     used  = 0;
-    for (uint32_t i = 0; i < cells.size(); ++i) {
-        if (!cells.is_empty(i)) {
-            used++;
-        }
-    }
-    return used;
+    return cells.get_used();
 }
 
 uint32_t IKVAdapterLlama::n_cells() const {
