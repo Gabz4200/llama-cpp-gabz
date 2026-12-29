@@ -6983,91 +6983,14 @@ void ggml_gemv_pq2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
             sumq[l] = sum;
         }
 
-        for (int x = 0; x < nc / 8; ++x) {
-            const block_pq2_0x4 * GGML_RESTRICT b_ptr0 = (const block_pq2_0x4 *) vx + (size_t) x * 2 * nb;
-            const block_pq2_0x4 * GGML_RESTRICT b_ptr1 = b_ptr0 + nb;
-            __m256 accv[8] = {
-                _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(),
-                _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()
-            };
-            __m128 corr0 = _mm_setzero_ps();
-            __m128 corr1 = _mm_setzero_ps();
-
-            for (int l = 0; l < nb; ++l) {
-                // Prefetch activation and weight data 4 iterations ahead to hide memory latency
-                if (l + 4 < nb) {
-                    const int lp4 = l + 4;
-                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 0].qs, _MM_HINT_T0);
-                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 2].qs, _MM_HINT_T0);
-                    _mm_prefetch((const char *) b_ptr0[lp4].qs,         _MM_HINT_T0);
-                    _mm_prefetch((const char *) b_ptr1[lp4].qs,         _MM_HINT_T0);
-                }
-
-                const __m128 d0   = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr0[l].d));
-                const __m128 d0o  = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr1[l].d));
-                const __m128 sc4  = _mm_mul_ps(d0, _mm_set1_ps(d1v[l]));
-                const __m128 sc4o = _mm_mul_ps(d0o, _mm_set1_ps(d1v[l]));
-                alignas(16) float sc[8];
-                _mm_store_ps(sc + 0, sc4);
-                _mm_store_ps(sc + 4, sc4o);
-                corr0 = _mm_add_ps(corr0, _mm_mul_ps(_mm_set1_ps((float) sumq[l]), sc4));
-                corr1 = _mm_add_ps(corr1, _mm_mul_ps(_mm_set1_ps((float) sumq[l]), sc4o));
-
-                const __m256i y0 = _mm256_loadu_si256((const __m256i *) a_ptr[4 * l + 0].qs);
-                const __m256i y1 = _mm256_loadu_si256((const __m256i *) a_ptr[4 * l + 1].qs);
-                const __m256i y2 = _mm256_loadu_si256((const __m256i *) a_ptr[4 * l + 2].qs);
-                const __m256i y3 = _mm256_loadu_si256((const __m256i *) a_ptr[4 * l + 3].qs);
-                const __m256i m3 = _mm256_set1_epi8(3);
-
-                // Group 0: columns [x*8 + 0 .. x*8 + 3]
-                const uint8_t * qs0 = (const uint8_t *) b_ptr0[l].qs;
-                for (int j = 0; j < 4; ++j) {
-                    const __m256i v  = _mm256_loadu_si256((const __m256i *) (qs0 + 32 * j));
-                    const __m256i x0 = _mm256_and_si256(v, m3);
-                    const __m256i x1 = _mm256_and_si256(_mm256_srli_epi16(v, 2), m3);
-                    const __m256i x2 = _mm256_and_si256(_mm256_srli_epi16(v, 4), m3);
-                    const __m256i x3 = _mm256_and_si256(_mm256_srli_epi16(v, 6), m3);
-                    const __m256i dv = __q2_0_dot4_avx2(x0, x1, x2, x3, y0, y1, y2, y3);
-                    accv[j] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dv), _mm256_broadcast_ss(sc + j), accv[j]);
-                }
-
-                // Group 1: columns [x*8 + 4 .. x*8 + 7]
-                const uint8_t * qs1 = (const uint8_t *) b_ptr1[l].qs;
-                for (int j = 4; j < 8; ++j) {
-                    const __m256i v  = _mm256_loadu_si256((const __m256i *) (qs1 + 32 * (j - 4)));
-                    const __m256i x0 = _mm256_and_si256(v, m3);
-                    const __m256i x1 = _mm256_and_si256(_mm256_srli_epi16(v, 2), m3);
-                    const __m256i x2 = _mm256_and_si256(_mm256_srli_epi16(v, 4), m3);
-                    const __m256i x3 = _mm256_and_si256(_mm256_srli_epi16(v, 6), m3);
-                    const __m256i dv = __q2_0_dot4_avx2(x0, x1, x2, x3, y0, y1, y2, y3);
-                    accv[j] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dv), _mm256_broadcast_ss(sc + j), accv[j]);
-                }
-            }
-
-            alignas(16) float corr4[8];
-            _mm_store_ps(corr4 + 0, corr0);
-            _mm_store_ps(corr4 + 4, corr1);
-            for (int j = 0; j < 8; ++j) {
-                s[x * 8 + j] = __q1_0_hsum_ps_avx2(accv[j]) - corr4[j];
-            }
-        }
-        // Handle remaining columns not divisible by 8
-        for (int x = nc / 8 * 8; x < nc; x += 4) {
-            const block_pq2_0x4 * GGML_RESTRICT b_ptr = (const block_pq2_0x4 *) vx + (size_t) x * nb;
+        for (int x = 0; x < nc / 4; ++x) {
+            const block_pq2_0x4 * GGML_RESTRICT b_ptr = (const block_pq2_0x4 *) vx + (x * nb);
             __m256 accv[4] = {
                 _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()
             };
             __m128 corr = _mm_setzero_ps();
 
             for (int l = 0; l < nb; ++l) {
-                // Prefetch activation and weight data 4 iterations ahead to hide memory latency
-                if (l + 4 < nb) {
-                    const int lp4 = l + 4;
-                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 0].qs, _MM_HINT_T0);
-                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 2].qs, _MM_HINT_T0);
-                    _mm_prefetch((const char *) b_ptr[lp4].qs,         _MM_HINT_T0);
-                }
-
                 const __m128 d0 = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr[l].d));
                 const __m128 sc4 = _mm_mul_ps(d0, _mm_set1_ps(d1v[l]));
                 alignas(16) float sc[4];
@@ -7095,7 +7018,7 @@ void ggml_gemv_pq2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
             alignas(16) float corr4[4];
             _mm_store_ps(corr4, corr);
             for (int j = 0; j < 4; ++j) {
-                s[x + j] = __q1_0_hsum_ps_avx2(accv[j]) - corr4[j];
+                s[x * 4 + j] = __q1_0_hsum_ps_avx2(accv[j]) - corr4[j];
             }
         }
 
@@ -7286,14 +7209,6 @@ void ggml_gemm_pq2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
                     __m128 corr = _mm_setzero_ps();
 
                     for (int l = 0; l < nb; ++l) {
-                        // Prefetch activation and weight data 4 iterations ahead to hide memory latency
-                        if (l + 4 < nb) {
-                            const int lp4 = l + 4;
-                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 0) * 32), _MM_HINT_T0);
-                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 2) * 32), _MM_HINT_T0);
-                            _mm_prefetch((const char *) b_ptr[lp4].qs,                                     _MM_HINT_T0);
-                        }
-
                         const __m128 d0   = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr[l].d));
                         const __m128 scl4 = _mm_mul_ps(d0, _mm_set1_ps(dy[m * nb + l]));
                         alignas(16) float scl[4];
