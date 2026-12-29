@@ -232,3 +232,19 @@ Chat template and parser:
 
 Testing:
 - [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference
+
+---
+
+## Fork-specific areas (gabz fork)
+
+This fork adds quantization and inference optimization work beyond upstream llama.cpp:
+
+- `ggml/src/ggml-cpu/repack.cpp` — CPU repack layouts, incl. PTQ1_0->PQ2_0 4-row interleave (`repack_ptq1_0_to_pq2_0_4_bl`, `make_block_pq2_0x4`) and alloc size override (`ggml_backend_cpu_repack_buffer_type_get_alloc_size` uses `ggml_row_size(GGML_TYPE_PQ2_0, ...)` for repacked PTQ1_0 tensors). Repack is gated behind `GGML_USE_CPU_REPACK` (ggml/src/ggml-cpu/CMakeLists.txt:637).
+- `src/evictor/` — KeyMem+NestedKV KV eviction (`evictor.cpp`, `evictor.h`, `ikv_adapter.h`, `ikv_adapter_llama.cpp`). `used_kv` is O(1); `n_ctx_seq` clamped to 8196 cell ceiling.
+- `ggml/src/ggml-cpu/CMakeLists.txt:717` — `GGML_USE_CPU_KLEIDIAI` compile definition.
+- `tools/server/README-dev.md` — server feature scope before implementing new server features.
+- `common/jinja/README.md` — llama.cpp has its own Jinja engine (NOT Minja).
+
+## Optimization focus (this fork)
+
+PTQ1_0/PQ2_0/Q2_0/Q4_K_M quants targeting tok/s on AVX2 (i5-8250U). PTQ1_0 repack converts PTQ1_0 blocks to PQ2_0 blocks then interleaves 4 rows via `make_block_pq2_0x4`; gemv/gemm consume PQ2_0 kernels (`ggml_gemv_pq2_0_4x8_q8_0`, `ggml_gemm_pq2_0_4x8_q8_0`). Do not introduce new subsystems; reuse existing infrastructure.
