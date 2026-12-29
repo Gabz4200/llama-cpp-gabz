@@ -15,7 +15,20 @@
 >
 > Do NOT build from `prism-v6` (stale mid-migration snapshot) and do NOT mix this fork's `ggml-*` libraries with a stock llama.cpp build.
 
+## Benchmarks
+
+llama-bench, i5-8250U (AVX2), 4 threads, build `996702942` (12442). `pp512` = prefill 512 tokens, `tg128` = generate 128 tokens.
+
+| model | size | backend | threads | pp512 | tg128 |
+| --- | --- | --- | --- | --- | --- |
+| qwen35 2B PQ2_0 - 2.13 bpw (group 128) | 482.86 MiB | BLAS | 4 | 59.77 ± 1.87 | 18.05 ± 0.07 |
+| qwen35 2B PTQ1_0 - 1.75 bpw ternary (group 128) | 398.81 MiB | BLAS | 4 | 56.76 ± 1.00 | 18.01 ± 0.09 |
+| qwen35 2B Q2_0 | 510.87 MiB | BLAS | 4 | 46.43 ± 1.18 | 16.93 ± 0.12 |
+| spark2_5 1.7B Q8_0 | 1.69 GiB | BLAS | 4 | 28.82 ± 0.10 | 6.16 ± 0.04 |
+| llama 3B Q2_K - Medium | 1.26 GiB | BLAS | 4 | 14.72 ± 0.03 | 7.62 ± 0.03 |
+
 ---
+
 
 ![llama](https://raw.githubusercontent.com/ggml-org/llama.brand/refs/heads/master/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
