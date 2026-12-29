@@ -6991,6 +6991,14 @@ void ggml_gemv_pq2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
             __m128 corr = _mm_setzero_ps();
 
             for (int l = 0; l < nb; ++l) {
+                // Prefetch activation and weight data 4 iterations ahead to hide memory latency
+                if (l + 4 < nb) {
+                    const int lp4 = l + 4;
+                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 0].qs, _MM_HINT_T0);
+                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 2].qs, _MM_HINT_T0);
+                    _mm_prefetch((const char *) b_ptr[lp4].qs,         _MM_HINT_T0);
+                }
+
                 const __m128 d0 = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr[l].d));
                 const __m128 sc4 = _mm_mul_ps(d0, _mm_set1_ps(d1v[l]));
                 alignas(16) float sc[4];
@@ -7209,6 +7217,14 @@ void ggml_gemm_pq2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
                     __m128 corr = _mm_setzero_ps();
 
                     for (int l = 0; l < nb; ++l) {
+                        // Prefetch activation and weight data 4 iterations ahead to hide memory latency
+                        if (l + 4 < nb) {
+                            const int lp4 = l + 4;
+                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 0) * 32), _MM_HINT_T0);
+                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 2) * 32), _MM_HINT_T0);
+                            _mm_prefetch((const char *) b_ptr[lp4].qs, _MM_HINT_T0);
+                        }
+
                         const __m128 d0   = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b_ptr[l].d));
                         const __m128 scl4 = _mm_mul_ps(d0, _mm_set1_ps(dy[m * nb + l]));
                         alignas(16) float scl[4];
@@ -7300,6 +7316,14 @@ void ggml_gemv_q2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
             __m128 corr = _mm_setzero_ps();
 
             for (int l = 0; l < nb; ++l) {
+                // Prefetch activation and weight data 4 iterations ahead to hide memory latency
+                if (l + 4 < nb) {
+                    const int lp4 = l + 4;
+                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 0].qs, _MM_HINT_T0);
+                    _mm_prefetch((const char *) a_ptr[4 * lp4 + 2].qs, _MM_HINT_T0);
+                    _mm_prefetch((const char *) b_ptr[lp4].qs,         _MM_HINT_T0);
+                }
+
                 const __m128 d1s = _mm_set1_ps(d1v[l]);
                 const __m128 scl = _mm_mul_ps(_mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) &b_ptr[l].d[0][0])), d1s);
                 const __m128 sch = _mm_mul_ps(_mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) &b_ptr[l].d[1][0])), d1s);
@@ -7400,6 +7424,14 @@ void ggml_gemm_q2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
                     __m128 corr = _mm_setzero_ps();
 
                     for (int l = 0; l < nb; ++l) {
+                        // Prefetch activation and weight data 4 iterations ahead to hide memory latency
+                        if (l + 4 < nb) {
+                            const int lp4 = l + 4;
+                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 0) * 32), _MM_HINT_T0);
+                            _mm_prefetch((const char *) (qy.data() + (size_t) m * n + (size_t) (4 * lp4 + 2) * 32), _MM_HINT_T0);
+                            _mm_prefetch((const char *) b_ptr[lp4].qs, _MM_HINT_T0);
+                        }
+
                         const __m128 d1s = _mm_set1_ps(dy[m * nb + l]);
                         const __m128 scl = _mm_mul_ps(_mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) &b_ptr[l].d[0][0])), d1s);
                         const __m128 sch = _mm_mul_ps(_mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) &b_ptr[l].d[1][0])), d1s);
