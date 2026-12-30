@@ -2521,7 +2521,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     do {
         const auto & ubatch = mctx->get_ubatch();
-        all_tokens.insert(all_tokens.end(), ubatch.token, ubatch.token + ubatch.n_tokens);
+        if (ubatch.token != nullptr) { all_tokens.insert(all_tokens.end(), ubatch.token, ubatch.token + ubatch.n_tokens); } else { all_tokens.insert(all_tokens.end(), ubatch.n_tokens, -1); }
 
         // count the outputs in this ubatch
         {
