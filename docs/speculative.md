@@ -622,7 +622,7 @@ from output quality and generation speed. Content quality was visually inspected
 | `--lossy-spec-dec --fly-threshold 3.0` | 7.2 t/s | good | still slower than no-spec |
 | `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 0.3` | 6.6 t/s | good | same as delta-logP 0.3 |
 | `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 1.6` | 6.3 t/s | good | entropy gate too strict |
-| `--mla` | not tested | n/a | requires separate dflash draft model, none available |
+| `--mla` (on draft-dspark lossless) | 6.24 t/s | good | +6% over lossless (5.9 -> 6.24); acceptance unchanged (0.367); PLD lookup helps marginally on this prompt |
 | ngram-simple | 10.0 t/s | good | self-speculative, no draft model |
 | ngram-map-k | 9.5 t/s | good | self-speculative |
 | ngram-map-k4v | 9.4 t/s | good | self-speculative |
@@ -653,4 +653,4 @@ and no draft-model overhead.
 - `--lossy-spec-dec` and `--fly-spec-use-entropy` are no-ops on `llama-cli` at `temp > 0` (DSpark uses rejection sampling path
   `sample_and_accept_n_rejection` which bypasses the lossy gates). They only apply at `temp = 0` via `sample_and_accept_n`.
 - `llama-cli` does not print draft acceptance rate; it must be read from server slot logs.
-- `--mla` end-to-end not tested (no separate dflash draft model available).
+- `--mla` end-to-end tested on DSpark draft (temp 0.0): +6% speed (5.9 -> 6.24 t/s), acceptance unchanged (0.367). PLD lookup gain is modest on this prompt; larger gains expected on repetitive content (code rewriting, reasoning).
