@@ -483,41 +483,6 @@ llama-cli -m target.gguf -md draft.gguf --spec-type draft-dspark \
     --spec-draft-n-max 5 --lossy-spec-dec --fly-threshold 1.6 --mla
 ```
 
-### KV Cache Evictor (fork)
-
-The gabz fork adds a KV cache evictor with nested-KV scoring and per-chunk pooling, phase-6 ablation flags:
-
-```
---defrag-thold                 N
-                                        KV cache defragmentation threshold (DEPRECATED, no longer necessary)
-                                        (env: LLAMA_ARG_DEFRAG_THOLD)
---evictor-kv-quant             MODE
-                                        KV quant with active eviction: 'q8_0' or 'q4_0'
-                                        (informational; set with -ctk/-ctv; default: 'q8_0')
-                                        (env: LLAMA_ARG_EVICTOR_KV_QUANT)
---evictor-nestedkiv-dims       MODE
-                                        NestedKV K dims scored per token: '64-255' (dims 64..255) or
-                                        'full-256' (all 256; default: '64-255')
-                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_DIMS)
---evictor-nestedkiv-pool       MODE
-                                        per-chunk pooling: 'blend' (0.5*mean + 0.5*top3_mean) or 'p90'
-                                        (default: 'blend')
-                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_POOL)
---evictor-nestedkiv-head-fusion MODE
-                                        2 KV heads fusion: 'max' (max(z_h0,z_h1)) or 'weighted'
-                                        (0.6*max+0.4*min; default: 'max')
-                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_HEAD_FUSION)
---evictor-rp-entity-bonus      VALUE
-                                        sigma boost for entity-like tokens (digits/proper nouns): '0'
-                                        (off), '0.10', '0.20' (default: '0')
-                                        (env: LLAMA_ARG_EVICTOR_RP_ENTITY_BONUS)
---evictor-user-turn-mult       VALUE
-                                        user-turn score multiplier: '1.0' or '1.15' (default: '1.0')
-                                        (env: LLAMA_ARG_EVICTOR_USER_TURN_MULT)
-```
-
-These are server-oriented (set_examples `{LLAMA_EXAMPLE_SERVER}`) and are custom to this fork; they are not in upstream prismml/prism.
-
 ### `--spec-type TYPE`
 
 Specifies a comma-separated list of speculative decoding types to use.
