@@ -992,9 +992,17 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
         if (!accept_draft && lossy && !llama_vocab_is_eog(vocab, draft[i])) {
             bool gate_ok = false;
             if (gsmpl->params.fly_spec_use_entropy) {
+                // normalized target entropy over the candidate logits.
+                // read logits rather than cur_p[].p, which is 0 on the plain-logits path.
+                // cur_p is top-k truncated, so entropy is a lower bound on the full-vocab value
+                // (gate stays conservative: only accepts when even truncated entropy >= tau).
+                float sum_exp = 0.0f;
+                for (size_t k = 0; k < cur_p->size; k++) {
+                    sum_exp += std::exp(cur_p->data[k].logit - z_top);
+                }
                 float H = 0.0f;
                 for (size_t k = 0; k < cur_p->size; k++) {
-                    float p = cur_p->data[k].p;
+                    float p = std::exp(cur_p->data[k].logit - z_top) / sum_exp;
                     if (p > 0.0f) H -= p * std::log(p);
                 }
                 float logV = std::log((float) std::max<size_t>(2, llama_vocab_n_tokens(vocab)));
