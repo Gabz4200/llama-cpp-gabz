@@ -264,6 +264,7 @@ class Evictor {
     int    kv_gate_span_expand() const { return cfg.kv_gate_span_expand; }
     int    kv_gate_keep_local() const { return cfg.kv_gate_keep_local; }
     bool   kv_gate_protect_special() const { return cfg.kv_gate_protect_special; }
+    bool   kv_gate_prefill_logits() const { return cfg.kv_gate_prefill_logits; }
     float  kv_gate_adaptive_q() const { return cfg.kv_gate_adaptive_q; }
 
     const std::vector<Chunk> & t0() const { return t0_; }

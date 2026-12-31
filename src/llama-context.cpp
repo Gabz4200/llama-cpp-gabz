@@ -2949,6 +2949,48 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             n_tokens_all == 1 && kv_gate_do_taildrop && !cells.empty()) {
             evict_adapter_->drop_tail_cell(cells.back());
         }
+
+        // Logit-gate prefill gating (post-decode compaction, non-invasive).
+        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
+            evictor_->kv_gate_prefill_logits() && n_tokens_all > 1 && cells.size() == n_tokens_all) {
+            // score each token using previous turn's / previous token's logits
+            std::vector<uint32_t> keep_cells;
+            int span_cd = kv_gate_span_cooldown_;
+            for (uint32_t i = 0; i < n_tokens_all; i++) {
+                float * z = (i == 0) ? (kv_gate_prev_valid_ ? kv_gate_prev_logits_.data() : nullptr)
+                                      : get_logits_ith((int32_t)(i - 1));
+                if (!z) { keep_cells.push_back(cells[i]); continue; }
+                int32_t X = batch_inp.tokens[i].id;
+                auto st = evictor::compute_logit_gate(z, (int) n_vocab, X);
+                float val = (evictor_->kv_gate_mode() == evictor::EvictorConfig::GateMetric::ENTROPY)
+                                ? st.entropy_nats : st.nll_nats;
+                bool spike = (val >= evictor_->kv_gate_thresh());
+                bool keep;
+                if (spike) { span_cd = evictor_->kv_gate_span_expand(); keep = true; }
+                else if (span_cd > 0) { --span_cd; keep = true; }
+                else keep = false;
+                evictor_->kv_gate_record(cells[i], val);
+                if (keep) keep_cells.push_back(cells[i]);
+            }
+            // compact surviving cells if any dropped
+            if (keep_cells.size() < cells.size()) {
+                std::vector<evictor::CellSpan> spans;
+                // build spans from keep_cells (sorted)
+                std::vector<uint32_t> sorted = keep_cells;
+                std::sort(sorted.begin(), sorted.end());
+                // merge contiguous
+                if (!sorted.empty()) {
+                    uint32_t s = sorted[0], prev = sorted[0];
+                    for (size_t k = 1; k < sorted.size(); k++) {
+                        if (sorted[k] == prev + 1) { prev = sorted[k]; }
+                        else { spans.push_back({s, prev - s + 1}); s = sorted[k]; prev = sorted[k]; }
+                    }
+                    spans.push_back({s, prev - s + 1});
+                }
+                if (!spans.empty()) evict_adapter_->compact_keep_ranges(spans);
+            }
+            kv_gate_span_cooldown_ = span_cd;
+        }
     }
 
     // Logit-gate: store previous logits z_t for next token scoring.
