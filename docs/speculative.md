@@ -397,6 +397,127 @@ Use exactly one of these options:
                                         minimum hits for ngram-map-k4v speculative decoding (default: 1)
 ```
 
+### Lossy Speculative Decoding (FLy)
+
+FLy relaxes exact-match verification: when the target model's sampled token differs from a draft token,
+the draft token may still be accepted if it is close enough to the target's top choice, instead of
+stopping verification at the first mismatch. This can increase committed tokens per round at the cost of
+occasionally accepting a slightly lower-probability token.
+
+FLy is gated behind `--lossy-spec-dec`. Without it, verification remains exact-match and none of the
+FLy flags below have any effect.
+
+```
+--lossy-spec-dec
+                                        enable lossy speculative decoding (FLy): relax exact-match
+                                        verification using a Delta-logP gate
+--fly-threshold                         N
+                                        lossy spec dec Delta-logP threshold tau (default: 0.30)
+--fly-spec-use-entropy
+                                        use FLy paper's normalized target-entropy gate instead of
+                                        Delta-logP (default: off)
+--use-spec-lookahead-window
+                                        enable the deferred lookahead window (W) for lossy spec dec
+--spec-look-ahead-window                N
+                                        lookahead window size W for lossy spec dec (default: 6);
+                                        implies --use-spec-lookahead-window
+```
+
+#### `--lossy-spec-dec` — master switch
+
+When enabled, a draft token that differs from the target's sampled token is still considered for loose
+acceptance, provided it is not an EOG/control token. The mismatch is passed to the FLy gate (Delta-logP
+by default, or normalized target-entropy with `--fly-spec-use-entropy`). If the gate passes, the draft
+token is accepted and verification continues; otherwise verification stops and the target's token is used.
+
+#### `--fly-threshold N` — tau / theta
+
+The threshold for the FLy gate. Meaning depends on the gate mode:
+
+- **Delta-logP mode (default):** a mismatched draft token is accepted if
+  `(z_top - z_draft) / temp < tau`, where `z_top` is the target's top-1 logit and `z_draft` is the draft
+  token's logit. Equivalently `P(draft) > e^-tau * P(top1)`. With the default `tau = 0.30`, the draft
+  token must be within ~74% of the top-1 token's probability. Larger tau accepts more loosely.
+- **Entropy mode (`--fly-spec-use-entropy`):** the draft token is accepted if the target's normalized
+  entropy `H / log(V)` is at least `tau`. Larger tau accepts only when the target is more uncertain.
+
+#### `--fly-spec-use-entropy` — FLy paper's entropy gate
+
+Switches the FLy mismatch gate from Delta-logP to the FLy paper's normalized target-entropy rule:
+`h = H / log(V) >= tau`, where `H` is the Shannon entropy of the target's candidate distribution and `V`
+is the vocabulary size. This accepts more plausible synonyms when the target is globally uncertain, even
+if the draft token is far from top-1 — matching the paper's behavior on high-entropy, long-draft runs.
+Default: off (Delta-logP is used).
+
+#### `--use-spec-lookahead-window` / `--spec-look-ahead-window N` — deferred W-token lookahead
+
+When the FLy gate passes, instead of accepting immediately, the next `W` target tokens are sampled and
+compared against `draft[i+1] ... draft[i+W]`. If all `W` match, the accept is kept. If any mismatch, the
+sampler state is rolled back and the draft token is rejected. This is the FLy paper's deferred lookahead
+window. `--spec-look-ahead-window N` sets `W` (default: 6) and implies `--use-spec-lookahead-window`.
+For short drafts (e.g. DSpark with `n_max = 5`) there is little room to amortize a 6-token window, so it
+may not help and can be left off.
+
+#### `--mla` — Multi-Level Acceleration (PLD-style n-gram lookup on the draft)
+
+```
+--mla
+                                        enable Multi-Level Acceleration: PLD-style n-gram lookup on the
+                                        draft model before neural drafting
+                                        (env: LLAMA_ARG_MLA)
+```
+
+`--mla` enables a PLD-style n-gram lookup on the draft model before neural drafting. At each draft step,
+instead of running the draft model forward, the draft implementation searches the prompt history for an
+n-gram whose first token equals the last drafted token (the anchor). If a matching prefix is found, the
+following tokens are copied directly as draft candidates and the neural draft forward is skipped for
+that step.
+
+It is independent of `--lossy-spec-dec` and works at draft-generation time rather than verification time.
+It is backend-agnostic (no DSpark/DFlash gate at the flag level; wired into the DFlash draft impl's
+`prompt_lookup`). The env var `LLAMA_DFLASH_LOOKUP=1` also enables it.
+
+**Example:**
+```bash
+llama-cli -m target.gguf -md draft.gguf --spec-type draft-dspark \
+    --spec-draft-n-max 5 --lossy-spec-dec --fly-threshold 1.6 --mla
+```
+
+### KV Cache Evictor (fork)
+
+The gabz fork adds a KV cache evictor with nested-KV scoring and per-chunk pooling, phase-6 ablation flags:
+
+```
+--defrag-thold                 N
+                                        KV cache defragmentation threshold (DEPRECATED, no longer necessary)
+                                        (env: LLAMA_ARG_DEFRAG_THOLD)
+--evictor-kv-quant             MODE
+                                        KV quant with active eviction: 'q8_0' or 'q4_0'
+                                        (informational; set with -ctk/-ctv; default: 'q8_0')
+                                        (env: LLAMA_ARG_EVICTOR_KV_QUANT)
+--evictor-nestedkiv-dims       MODE
+                                        NestedKV K dims scored per token: '64-255' (dims 64..255) or
+                                        'full-256' (all 256; default: '64-255')
+                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_DIMS)
+--evictor-nestedkiv-pool       MODE
+                                        per-chunk pooling: 'blend' (0.5*mean + 0.5*top3_mean) or 'p90'
+                                        (default: 'blend')
+                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_POOL)
+--evictor-nestedkiv-head-fusion MODE
+                                        2 KV heads fusion: 'max' (max(z_h0,z_h1)) or 'weighted'
+                                        (0.6*max+0.4*min; default: 'max')
+                                        (env: LLAMA_ARG_EVICTOR_NESTEDKIV_HEAD_FUSION)
+--evictor-rp-entity-bonus      VALUE
+                                        sigma boost for entity-like tokens (digits/proper nouns): '0'
+                                        (off), '0.10', '0.20' (default: '0')
+                                        (env: LLAMA_ARG_EVICTOR_RP_ENTITY_BONUS)
+--evictor-user-turn-mult       VALUE
+                                        user-turn score multiplier: '1.0' or '1.15' (default: '1.0')
+                                        (env: LLAMA_ARG_EVICTOR_USER_TURN_MULT)
+```
+
+These are server-oriented (set_examples `{LLAMA_EXAMPLE_SERVER}`) and are custom to this fork; they are not in upstream prismml/prism.
+
 ### `--spec-type TYPE`
 
 Specifies a comma-separated list of speculative decoding types to use.
