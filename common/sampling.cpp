@@ -965,6 +965,9 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     if (lossy && lossy_spec_top_k > 0) {
         LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
     }
+    if (lossy && lossy_spec_top_k > 0) {
+        LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
+    }
 
     // Sample the target sequentially, preserving sampler state (prev) for
     // penalties. For the lossy gate we sample ahead one position to evaluate
@@ -998,12 +1001,17 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
             if (lossy_spec_top_k > 0) {
                 // top-k lossy gate: accept the draft token if it ranks among the
                 // target model's top-k most likely tokens at this position.
-                for (size_t k = 0; k < cur_p->size && k < (size_t) lossy_spec_top_k; k++) {
-                    if (cur_p->data[k].id == draft[i]) {
-                        gate_ok = true;
-                        break;
+                // cur_p is in vocab order (not sorted by logit) on the plain-logits
+                // path, so count how many candidates have a strictly higher logit:
+                // the draft token is in top-k iff fewer than k tokens outrank it.
+                const float draft_logit = find_logit(draft[i]);
+                size_t outrank = 0;
+                for (size_t k = 0; k < cur_p->size; k++) {
+                    if (cur_p->data[k].logit > draft_logit) {
+                        outrank++;
                     }
                 }
+                gate_ok = (outrank < (size_t) lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
                 // normalized target entropy over the candidate logits.
                 // read logits rather than cur_p[].p, which is 0 on the plain-logits path.
