@@ -1802,7 +1802,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-dims: '%s'\n", value.c_str()));
             }
             params.evictor_nestedkiv_dims = value;
-        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_DIMS").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_DIMS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-nestedkiv-pool"}, "MODE",
         "per-chunk pooling: 'blend' (0.5*mean + 0.5*top3_mean) or 'p90' (default: 'blend')",
@@ -1811,7 +1811,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-pool: '%s'\n", value.c_str()));
             }
             params.evictor_nestedkiv_pool = value;
-        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_POOL").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_POOL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-nestedkiv-head-fusion"}, "MODE",
         "2 KV heads fusion: 'max' (max(z_h0,z_h1)) or 'weighted' (0.6*max+0.4*min; default: 'max')",
@@ -1820,7 +1820,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-head-fusion: '%s'\n", value.c_str()));
             }
             params.evictor_nestedkiv_head_fusion = value;
-        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_HEAD_FUSION").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_HEAD_FUSION").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-rp-entity-bonus"}, "VALUE",
         "sigma boost for entity-like tokens (digits/proper nouns): '0' (off), '0.10', '0.20' (default: '0')",
@@ -1829,7 +1829,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-rp-entity-bonus: '%s'\n", value.c_str()));
             }
             params.evictor_rp_entity_bonus = value;
-        }).set_env("LLAMA_ARG_EVICTOR_RP_ENTITY_BONUS").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_RP_ENTITY_BONUS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-user-turn-mult"}, "VALUE",
         "user-turn score multiplier: '1.0' or '1.15' (default: '1.0')",
@@ -1838,7 +1838,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-user-turn-mult: '%s'\n", value.c_str()));
             }
             params.evictor_user_turn_mult = value;
-        }).set_env("LLAMA_ARG_EVICTOR_USER_TURN_MULT").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_USER_TURN_MULT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-kv-quant"}, "MODE",
         "KV quant with active eviction: 'q8_0' or 'q4_0' (informational; set with -ctk/-ctv; default: 'q8_0')",
@@ -1847,7 +1847,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::runtime_error(string_format("error: unknown value for --evictor-kv-quant: '%s'\n", value.c_str()));
             }
             params.evictor_kv_quant = value;
-        }).set_env("LLAMA_ARG_EVICTOR_KV_QUANT").set_examples({LLAMA_EXAMPLE_SERVER}));
+        }).set_env("LLAMA_ARG_EVICTOR_KV_QUANT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
