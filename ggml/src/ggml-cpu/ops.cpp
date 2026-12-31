@@ -11489,6 +11489,18 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
     float *         cache    = cache_write ? static_cast<float *>(src_state->data) : nullptr;
     const int64_t   mem_size = cache_write ? ggml_get_op_params_i32(dst, 3) : 1;
 
+    // DeltaS side-channel trace: optional read-only write of |beta|*||e||*||k||
+    // per (token, head). Pointer stored across op_params[5:6], layer in op_params[4].
+    float *         deltas_trace = nullptr;
+    const int       deltas_layer = ggml_get_op_params_i32(dst, 4);
+    const int       deltas_tok_start = ggml_get_op_params_i32(dst, 7);
+    {
+        uintptr_t ptr = ((uintptr_t)(uint32_t)ggml_get_op_params_i32(dst, 5)) |
+                        ((uintptr_t)(uint32_t)ggml_get_op_params_i32(dst, 6)) << 32;
+        deltas_trace  = ptr ? reinterpret_cast<float *>(ptr) : nullptr;
+    }
+    const bool      deltas_enabled = (deltas_trace != nullptr && n_seqs == 1);
+
     // the legacy K > 1 path stages the state through a per-thread scratch; the
     // cache-write path never does (it computes on the cache row itself).
     // ggml-cpu.c (graph plan work size) mirrors this expression.
@@ -11598,6 +11610,20 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
                 float sum = 0.0f;
                 ggml_vec_dot_f32(S_v, &sum, 0, &s_out[j * S_v], 0, k_d, 0, 1);
                 delta[j] = (v_d[j] - sum) * beta_val;
+            }
+
+            // DeltaS write-innovation capture: d_t^write = |beta| * ||e||_2 * ||k||_2
+            // delta[] already holds beta * e_t, so ||delta|| * ||k|| == |beta| * ||e_t|| * ||k||.
+            if (deltas_enabled) {
+                double d2 = 0.0, k2 = 0.0;
+                for (int64_t j = 0; j < S_v; ++j) {
+                    const double dj = delta[j];
+                    d2 += dj * dj;
+                    const double kj = k_d[j];
+                    k2 += kj * kj;
+                }
+                const float d_val = float(std::sqrt(d2) * std::sqrt(k2));
+                deltas_trace[((size_t)deltas_tok_start + (size_t)t) * (size_t)H + (size_t)iv1] = std::isfinite(d_val) ? d_val : 0.0f;
             }
 
             // outer product: S[i][j] += k[i] * delta[j] => M[j][i] += delta[j] * k[i]

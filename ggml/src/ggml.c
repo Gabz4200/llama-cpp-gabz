@@ -6580,7 +6580,10 @@ struct ggml_tensor * ggml_gated_delta_net_cache(
         struct ggml_tensor  * rows_in,
         struct ggml_tensor  * rows_out,
         int                   n_snap_slots,
-        int                   mem_size) {
+        int                   mem_size,
+        float *               deltas_trace,
+        int                   deltas_layer,
+        int                   deltas_tok_start) {
     GGML_ASSERT(ggml_is_contiguous_rows(q));
     GGML_ASSERT(ggml_is_contiguous_rows(k));
     GGML_ASSERT(ggml_is_contiguous_rows(v));
@@ -6623,6 +6626,17 @@ struct ggml_tensor * ggml_gated_delta_net_cache(
     ggml_set_op_params_i32(result, 0, (int32_t) K);
     ggml_set_op_params_i32(result, 2, 1);        // cache-write flag (op_params[1] is the raw-gates bit)
     ggml_set_op_params_i32(result, 3, mem_size); // kernel same-cell check: row % mem_size
+    ggml_set_op_params_i32(result, 4, (int32_t) deltas_layer); // GDN layer index for DeltaS trace
+    ggml_set_op_params_i32(result, 7, (int32_t) deltas_tok_start); // absolute start token index
+    // side-channel trace pointer stored across two int32 slots (64-bit ptr)
+    if (deltas_trace) {
+        uintptr_t ptr = (uintptr_t)deltas_trace;
+        ggml_set_op_params_i32(result, 5, (int32_t)(ptr & 0xFFFFFFFFu));
+        ggml_set_op_params_i32(result, 6, (int32_t)(ptr >> 32));
+    } else {
+        ggml_set_op_params_i32(result, 5, 0);
+        ggml_set_op_params_i32(result, 6, 0);
+    }
 
     result->op     = GGML_OP_GATED_DELTA_NET;
     result->src[0] = q;
