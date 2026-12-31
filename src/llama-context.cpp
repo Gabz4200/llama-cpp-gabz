@@ -593,7 +593,35 @@ llama_context::llama_context(
                             : evictor::EvictorConfig::KQuant::q8_0;
         ecfg.mode = (params.evictor_mode == "drop")
                         ? evictor::EvictorConfig::Mode::drop
-                        : evictor::EvictorConfig::Mode::compact;
+                        : (params.evictor_mode == "deltas")
+                            ? evictor::EvictorConfig::Mode::deltas
+                            : evictor::EvictorConfig::Mode::compact;
+
+        // DeltaS side-channel trace buffer (only when Mode::deltas with lambda > 0).
+        if (params.evictor_mode == "deltas" && params.evictor_lambda_delta > 0.0f) {
+            const int n_layers = std::max<int>(1, llama_model_n_layer(&model));
+            const int h_v      = 16; // conservative default; overridden by model if available
+            const int max_ctx  = (int) std::min<uint32_t>(cparams.n_ctx, 8196u);
+            params.evictor_deltas_trace        = nullptr;
+            params.evictor_deltas_max_ctx      = max_ctx;
+            params.evictor_deltas_h_v          = h_v;
+            params.evictor_deltas_n_layers     = n_layers;
+
+            deltas_trace_buf_.resize((size_t) n_layers * (size_t) max_ctx * (size_t) h_v, 0.0f);
+            params.evictor_deltas_trace = deltas_trace_buf_.data();
+
+            ecfg.lambda_delta          = params.evictor_lambda_delta;
+            ecfg.deltas_trace          = params.evictor_deltas_trace;
+            ecfg.deltas_max_ctx        = max_ctx;
+            ecfg.deltas_h_v            = h_v;
+            ecfg.deltas_n_layers       = n_layers;
+        } else {
+            ecfg.lambda_delta          = params.evictor_lambda_delta;
+            ecfg.deltas_trace          = nullptr;
+            ecfg.deltas_max_ctx        = 0;
+            ecfg.deltas_h_v            = 0;
+            ecfg.deltas_n_layers       = 0;
+        }
         // Control: pure PRNG scorer (Random control baseline); set via env, no CLI flag.
         ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
         evictor_ = std::make_unique<evictor::Evictor>(ecfg, *evict_adapter_);
@@ -2828,6 +2856,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // record the decoded batch in the evictor so the next turn can evict from real cells
     if (evictor_ && evictor_hotpath_) {
+        // Process DeltaS trace tokens from the GDN cache writes during this decode.
+        if (evictor_->deltas_enabled()) {
+            const uint32_t n_new = n_tokens_all;
+            const uint32_t tok_start = evictor_->logical_tokens(); // tokens before this batch
+            evictor_->deltas_update_tokens(n_new, tok_start, evictor::Modality::TEXT);
+        }
+
         auto cells = evict_adapter_->take_last_batch_cells();
         if (cells.size() == n_tokens_all) {
             evictor_->record_batch(cells, &all_tokens);
@@ -4690,6 +4725,11 @@ llama_context_params llama_context_default_params() {
         /*.evictor_user_turn_mult      =*/ "1.0",
         /*.evictor_kv_quant            =*/ "q8_0",
         /*.evictor_mode                =*/ "compact",
+        /*.evictor_lambda_delta        =*/ 0.0f,
+        /*.evictor_deltas_trace        =*/ nullptr,
+        /*.evictor_deltas_max_ctx      =*/ 0,
+        /*.evictor_deltas_h_v          =*/ 0,
+        /*.evictor_deltas_n_layers     =*/ 0,
         /*.rope_freq_base              =*/ 0.0f,
         /*.rope_freq_scale             =*/ 0.0f,
         /*.yarn_ext_factor             =*/ -1.0f,

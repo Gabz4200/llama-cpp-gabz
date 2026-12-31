@@ -348,6 +348,8 @@ private:
     std::unique_ptr<evictor::IKVAdapter> evict_adapter_;
     std::unique_ptr<evictor::Evictor>         evictor_;
     bool evictor_hotpath_ = true; // gate the hot-path eviction/recording (see setter above)
+    // DeltaS side-channel trace buffer [n_layers * max_ctx * H_v], owned by the context.
+    std::vector<float> deltas_trace_buf_;
     // dspark drafter: staged target-tap context window for the next decode call.
     // see llama_dspark_ctx in llama-graph.h for why this needs its own side channel
     // instead of riding batch.token/embd.
