@@ -399,7 +399,12 @@ extern "C" {
         std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
         std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
         std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
-        std::string evictor_mode                = "compact"; // "compact" | "drop"
+        std::string evictor_mode                = "compact"; // "compact" | "drop" | "deltas"
+        float       evictor_lambda_delta        = 0.0f;      // DeltaS rescue boost weight (0 = disabled)
+        float *     evictor_deltas_trace        = nullptr;   // side-channel trace buffer [n_layers * max_ctx * H_v]
+        int         evictor_deltas_max_ctx      = 0;         // max context tokens for trace indexing
+        int         evictor_deltas_h_v          = 0;         // num value heads for trace indexing
+        int         evictor_deltas_n_layers     = 0;         // number of GDN layers for trace indexing
 #endif
 
         // ref: https://github.com/ggml-org/llama.cpp/pull/2054

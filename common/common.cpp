@@ -1799,6 +1799,11 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.evictor_user_turn_mult      = params.evictor_user_turn_mult;
     cparams.evictor_kv_quant            = params.evictor_kv_quant;
     cparams.evictor_mode                = params.evictor_mode;
+    cparams.evictor_lambda_delta        = params.evictor_lambda_delta;
+    cparams.evictor_deltas_trace        = params.evictor_deltas_trace;
+    cparams.evictor_deltas_max_ctx      = params.evictor_deltas_max_ctx;
+    cparams.evictor_deltas_h_v          = params.evictor_deltas_h_v;
+    cparams.evictor_deltas_n_layers     = params.evictor_deltas_n_layers;
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
     cparams.offload_kqv       = !params.no_kv_offload;

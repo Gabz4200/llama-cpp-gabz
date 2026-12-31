@@ -85,4 +85,11 @@ struct llama_cparams {
     void * cb_eval_user_data;
 
     llama_context * ctx_other;
+
+    // DeltaS side-channel trace (evictor::Mode::deltas).
+    float *     evictor_deltas_trace = nullptr;
+    int         evictor_deltas_max_ctx = 0;
+    int         evictor_deltas_h_v     = 0;
+    int         evictor_deltas_n_layers = 0;
+    float       evictor_lambda_delta   = 0.0f;
 };

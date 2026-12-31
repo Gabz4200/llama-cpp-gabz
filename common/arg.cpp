@@ -1850,13 +1850,19 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }).set_env("LLAMA_ARG_EVICTOR_KV_QUANT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-mode"}, "MODE",
-        "Eviction mode: 'compact' (default, compact keep-ranges) or 'drop' (literally free evicted cells)",
+        "Eviction mode: 'compact' (default, compact keep-ranges), 'drop' (literally free evicted cells), or 'deltas' (GDN state-drift rescue boost)",
         [](common_params & params, const std::string & value) {
-            if (value != "compact" && value != "drop") {
+            if (value != "compact" && value != "drop" && value != "deltas") {
                 throw std::runtime_error(string_format("error: unknown value for --evictor-mode: '%s'\n", value.c_str()));
             }
             params.evictor_mode = value;
         }).set_env("LLAMA_ARG_EVICTOR_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--evictor-lambda-delta"}, "FLOAT",
+        "DeltaS rescue boost weight for --evictor-mode deltas (0 = disabled, try 0.15-0.50)",
+        [](common_params & params, const std::string & value) {
+            params.evictor_lambda_delta = (float)std::atof(value.c_str());
+        }).set_env("LLAMA_ARG_EVICTOR_LAMBDA_DELTA").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
