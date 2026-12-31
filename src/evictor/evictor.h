@@ -4,6 +4,7 @@
 #include "ikv_adapter.h"
 
 #include <cstdint>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -106,13 +107,37 @@ struct KeyMemBuckets {
     bool lend(uint32_t & text_used, uint32_t text_cap, uint32_t & vis_used, uint32_t vis_cap);
 };
 
+// FP64 Welford sufficient statistics per (layer, head_v) for DeltaS normalization.
+struct WelfordStat {
+    double   mean      = 0.0;
+    double   m2        = 0.0;
+    double   alpha_ema = 0.9;
+    uint64_t count     = 0;
+
+    void update(double x, double alpha_t) {
+        ++count;
+        const double d1 = x - mean;
+        mean += d1 / double(count);
+        const double d2 = x - mean;
+        m2  += d1 * d2;
+        alpha_ema = 0.995 * alpha_ema + 0.005 * alpha_t;
+    }
+
+    float z_score(double x) const {
+        if (count < 32) return 0.0f;  // burn-in guard
+        const double var = m2 / double(count - 1);
+        const double std = std::max(std::sqrt(var), 1e-5);
+        return float((x - mean) / std);
+    }
+};
+
 struct EvictorConfig {
     // Ablation toggles (one variable at a time; see CLI flags --evictor-*).
     enum class DimsMode { k64_255, full_256 };
     enum class PoolMode { blend, p90 };
     enum class HeadFusion { max, weighted };
     enum class KQuant   { q8_0, q4_0 };
-    enum class Mode     { compact, drop };
+    enum class Mode     { compact, drop, deltas };
 
     uint32_t   n_ctx                 = 8196;
     uint32_t   sink_cap              = SINK_CAP;
@@ -128,6 +153,13 @@ struct EvictorConfig {
     Mode       mode                  = Mode::compact;
     bool       force_random          = false;
     float      eps_min               = EPS_MIN;
+
+    // DeltaS (GDN state-drift rescue) config. Only used when mode == Mode::deltas.
+    float      lambda_delta          = 0.0f;   // positive-only additive rescue boost weight
+    float *    deltas_trace          = nullptr; // side-channel trace [n_layers * max_ctx * H_v]
+    int        deltas_max_ctx        = 0;       // max context tokens
+    int        deltas_h_v            = 0;       // num value heads
+    int        deltas_n_layers       = 0;       // number of GDN layers
 };
 
 class Evictor {
@@ -163,6 +195,11 @@ class Evictor {
     uint32_t rollover_base() const;
     uint32_t fp16_sink_size() const;
     uint32_t fp16_card_size() const;
+
+    // DeltaS: process trace tokens from the last decode (call after llama_decode).
+    void deltas_update_tokens(uint32_t n_new_tokens, uint32_t tok_start, Modality mod);
+    float  deltas_lambda() const { return cfg.lambda_delta; }
+    bool   deltas_enabled()  const { return cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f; }
 
     const std::vector<Chunk> & t0() const { return t0_; }
 
@@ -207,6 +244,12 @@ class Evictor {
     // FP16 snapshot of dims 0..63 for rollover (post-RoPE capture).
     uint32_t fp16_sink_size_ = 0;
     uint32_t fp16_card_size_ = 0;
+
+    // DeltaS: per-token z-scored innovation (4 B/tok), indexed [tok - rollover_base_].
+    std::vector<float> deltas_tok_;
+    // Welford stats per (layer_gdn, head_v): [deltas_n_layers * deltas_h_v].
+    std::vector<WelfordStat> deltas_stats_;
+    uint32_t deltas_tok_count_ = 0;  // tokens written into deltas_tok_ so far
 };
 
 }  // namespace evictor

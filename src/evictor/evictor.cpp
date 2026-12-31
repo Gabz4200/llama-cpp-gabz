@@ -14,7 +14,12 @@ bool KeyMemBuckets::lend(uint32_t &, uint32_t, uint32_t &, uint32_t) {
 
 // ---------- Evictor ----------
 
-Evictor::Evictor(const EvictorConfig & cfg, IKVAdapter & adapter) : adapter_(adapter), cfg(cfg) {}
+Evictor::Evictor(const EvictorConfig & cfg, IKVAdapter & adapter) : adapter_(adapter), cfg(cfg) {
+    if (cfg.mode == EvictorConfig::Mode::deltas && cfg.deltas_n_layers > 0 && cfg.deltas_h_v > 0 && cfg.deltas_max_ctx > 0) {
+        deltas_tok_.resize(static_cast<size_t>(cfg.deltas_max_ctx), 0.0f);
+        deltas_stats_.resize(static_cast<size_t>(cfg.deltas_n_layers) * static_cast<size_t>(cfg.deltas_h_v));
+    }
+}
 
 Evictor::~Evictor() = default;
 
@@ -25,6 +30,52 @@ void Evictor::record_batch(const std::vector<uint32_t> & cells, const std::vecto
 
     semantic_split(cells);
     logical_tokens_ += static_cast<uint32_t>(cells.size());
+}
+
+void Evictor::deltas_update_tokens(uint32_t n_new_tokens, uint32_t tok_start, Modality mod) {
+    if (!deltas_enabled() || cfg.deltas_trace == nullptr || n_new_tokens == 0) {
+        return;
+    }
+
+    const int n_layers = cfg.deltas_n_layers;
+    const int h_v      = cfg.deltas_h_v;
+    const int max_ctx  = cfg.deltas_max_ctx;
+
+    // Process each new token: read raw DeltaS per (layer, head), update Welford
+    // stats (score against pre-token baseline), then store z-scored pooled value.
+    for (uint32_t t = 0; t < n_new_tokens; ++t) {
+        const uint32_t abs_tok = tok_start + t;
+        if (abs_tok >= (uint32_t) max_ctx) continue;
+
+        float * tok_raw = cfg.deltas_trace + (size_t) abs_tok * (size_t) h_v;  // [h_v] for layer 0
+        // Note: trace is [n_layers * max_ctx * H_v]; for a single token we need all layers.
+        // We process per-layer below.
+
+        float z_sum = 0.0f;
+        float z_w   = 0.0f;
+
+        for (int l = 0; l < n_layers; ++l) {
+            const float * layer_raw = cfg.deltas_trace + (size_t) l * (size_t) max_ctx * (size_t) h_v +
+                                      (size_t) abs_tok * (size_t) h_v;
+
+            for (int h = 0; h < h_v; ++h) {
+                const size_t idx = (size_t) l * (size_t) h_v + (size_t) h;
+                const double x   = double(layer_raw[h]);
+                WelfordStat & st = deltas_stats_[idx];
+                const float z = st.z_score(x);   // score vs pre-token baseline
+                st.update(x, 1.0);               // alpha_ema not tracked without forget_slot
+                z_sum += z;
+                z_w   += 1.0f;
+            }
+        }
+
+        const float z_pooled = (z_w > 0.0f) ? z_sum / z_w : 0.0f;
+        // Store clamped pooled z for this token (used later by chunk_score).
+        if (abs_tok < deltas_tok_.size()) {
+            deltas_tok_[abs_tok] = std::clamp(z_pooled, 0.0f, 3.0f);  // positive-only rescue
+        }
+    }
+    deltas_tok_count_ += n_new_tokens;
 }
 
 void Evictor::semantic_split(const std::vector<uint32_t> & cells) {
@@ -130,6 +181,30 @@ float Evictor::chunk_score(const Chunk & c) const {
 
     // User-turn multiplier.
     score *= cfg.user_turn_mult;
+
+    // DeltaS positive-only additive rescue boost (Step 9, v1).
+    // Pooled per chunk with anti-dilution: 0.5*mean + 0.5*top3, clamped [0,3].
+    if (cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f && !deltas_tok_.empty()) {
+        std::vector<float> tok_deltas;
+        tok_deltas.reserve(c.n);
+        for (uint32_t i = 0; i < c.n; ++i) {
+            const uint32_t abs_tok = c.start + i;
+            if (abs_tok < deltas_tok_.size()) {
+                tok_deltas.push_back(deltas_tok_[abs_tok]);
+            }
+        }
+        if (!tok_deltas.empty()) {
+            std::sort(tok_deltas.begin(), tok_deltas.end(), std::greater<float>());
+            const size_t k = std::min<size_t>(3, tok_deltas.size());
+            float mean_all = 0.0f, mean_top = 0.0f;
+            for (float v : tok_deltas) mean_all += v;
+            for (size_t i = 0; i < k; ++i) mean_top += tok_deltas[i];
+            const float delta_c = 0.5f * (mean_all / float(tok_deltas.size())) +
+                                  0.5f * (mean_top / float(k));
+            const float boost   = std::clamp(delta_c, 0.0f, 3.0f);
+            score += cfg.lambda_delta * boost;
+        }
+    }
 
     return score;
 }
