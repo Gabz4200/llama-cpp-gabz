@@ -2103,6 +2103,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
 
     add_opt(common_arg(
+        {"--lossy-spec-top-k"}, "N",
+        string_format("enable top-k lossy speculative decoding: accept a draft token if it is among the target's top-K tokens (0 = disabled, mutually exclusive with --lossy-spec-dec) (default: %d)", params.sampling.lossy_spec_top_k),
+        [](common_params & params, const std::string & value) {
+            params.sampling.lossy_spec_top_k = std::stoi(value);
+        }
+    ).set_sampling());
+
+    add_opt(common_arg(
         {"--fly-threshold"}, "N",
         string_format("lossy spec dec Delta-logP threshold tau (default: %.2f)", (double)params.sampling.fly_threshold),
         [](common_params & params, const std::string & value) {

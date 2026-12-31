@@ -953,15 +953,18 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
 
 std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct llama_context * ctx, const std::vector<int> & idxs, const llama_tokens & draft, bool grammar_first) {
     GGML_ASSERT(idxs.size() == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
-
     std::vector<llama_token> result;
     result.reserve(idxs.size());
 
     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
 
     const bool lossy = gsmpl->params.lossy_spec_dec;
+    const int32_t lossy_spec_top_k = gsmpl->params.lossy_spec_top_k;
     const float tau  = gsmpl->params.fly_threshold;
     const float temp   = gsmpl->params.temp;
+    if (lossy && lossy_spec_top_k > 0) {
+        LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
+    }
 
     // Sample the target sequentially, preserving sampler state (prev) for
     // penalties. For the lossy gate we sample ahead one position to evaluate
@@ -987,11 +990,21 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
         bool accept_draft = (draft[i] == id);
         bool already_committed = false;
 
-        // Lossy FLy gate. Default: Delta-logP (raw logits; logZ cancels).
-        // Entropy mode (FLy paper): accept if normalized target entropy >= theta.
-        if (!accept_draft && lossy && !llama_vocab_is_eog(vocab, draft[i])) {
+        // Lossy speculative decoding gates (mutually exclusive):
+        //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
+        //   top-k: accept if draft token is in target's top-k tokens.
+        if (!accept_draft && (lossy || lossy_spec_top_k > 0) && !llama_vocab_is_eog(vocab, draft[i])) {
             bool gate_ok = false;
-            if (gsmpl->params.fly_spec_use_entropy) {
+            if (lossy_spec_top_k > 0) {
+                // top-k lossy gate: accept the draft token if it ranks among the
+                // target model's top-k most likely tokens at this position.
+                for (size_t k = 0; k < cur_p->size && k < (size_t) lossy_spec_top_k; k++) {
+                    if (cur_p->data[k].id == draft[i]) {
+                        gate_ok = true;
+                        break;
+                    }
+                }
+            } else if (gsmpl->params.fly_spec_use_entropy) {
                 // normalized target entropy over the candidate logits.
                 // read logits rather than cur_p[].p, which is 0 on the plain-logits path.
                 // cur_p is top-k truncated, so entropy is a lower bound on the full-vocab value

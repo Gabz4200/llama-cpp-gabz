@@ -264,6 +264,7 @@ struct common_params_sampling {
     bool    lossy_spec_dec            = false;
     float   fly_threshold            = 0.3f;  // tau: max Delta-logP for loose accept (or theta for entropy mode)
     bool    fly_spec_use_entropy     = false; // use FLy paper's normalized target-entropy gate instead of Delta-logP
+    int32_t lossy_spec_top_k         = 0;     // top-k lossy gate: accept draft token if in target's top-k (0 = disabled). Mutually exclusive with --lossy-spec-dec.
     bool    use_spec_lookahead_window = false;
     int32_t spec_lookahead_window    = 6;      // W: deferred lookahead window size
     bool    no_perf            = false;  // disable performance metrics
