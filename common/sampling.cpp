@@ -980,8 +980,8 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
 
         // Delta-logP for the (possible) loose accept.
         auto find_logit = [&](llama_token tok) -> float {
-            for (size_t k = 0; k < cur_p->size; k++) {
-                if (cur_p->data[k].id == tok) return cur_p->data[k].logit;
+            for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                if (gsmpl->cur[k].id == tok) return gsmpl->cur[k].logit;
             }
             return -std::numeric_limits<float>::infinity();
         };
