@@ -1849,6 +1849,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.evictor_kv_quant = value;
         }).set_env("LLAMA_ARG_EVICTOR_KV_QUANT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
+        {"--evictor-mode"}, "MODE",
+        "Eviction mode: 'compact' (default, compact keep-ranges) or 'drop' (literally free evicted cells)",
+        [](common_params & params, const std::string & value) {
+            if (value != "compact" && value != "drop") {
+                throw std::runtime_error(string_format("error: unknown value for --evictor-mode: '%s'\n", value.c_str()));
+            }
+            params.evictor_mode = value;
+        }).set_env("LLAMA_ARG_EVICTOR_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
         [](common_params & params, const std::string & value) {

@@ -591,6 +591,9 @@ llama_context::llama_context(
         ecfg.kv_quant = (params.evictor_kv_quant == "q4_0")
                             ? evictor::EvictorConfig::KQuant::q4_0
                             : evictor::EvictorConfig::KQuant::q8_0;
+        ecfg.mode = (params.evictor_mode == "drop")
+                        ? evictor::EvictorConfig::Mode::drop
+                        : evictor::EvictorConfig::Mode::compact;
         // Control: pure PRNG scorer (Random control baseline); set via env, no CLI flag.
         ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
         evictor_ = std::make_unique<evictor::Evictor>(ecfg, *evict_adapter_);
@@ -4686,6 +4689,7 @@ llama_context_params llama_context_default_params() {
         /*.evictor_rp_entity_bonus     =*/ "0",
         /*.evictor_user_turn_mult      =*/ "1.0",
         /*.evictor_kv_quant            =*/ "q8_0",
+        /*.evictor_mode                =*/ "compact",
         /*.rope_freq_base              =*/ 0.0f,
         /*.rope_freq_scale             =*/ 0.0f,
         /*.yarn_ext_factor             =*/ -1.0f,

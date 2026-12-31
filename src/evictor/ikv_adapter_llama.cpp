@@ -46,8 +46,13 @@ void IKVAdapterLlama::drop_cells(const std::vector<uint32_t> & cells) {
     if (!kv_) {
         return;
     }
-    // Mark cells free via the public KV cache API.
-    // (llama_kv_cache exposes cell freeing through its memory API.)
+    // Literally free the given cells so they can be reused by new tokens.
+    auto & cells_obj = const_cast<llama_kv_cells &>(kv_->get_cells(0));
+    for (uint32_t cell : cells) {
+        if (!cells_obj.is_empty(cell)) {
+            cells_obj.rm(cell);
+        }
+    }
 }
 
 uint32_t IKVAdapterLlama::drop_oldest(uint32_t n, uint32_t protect) {

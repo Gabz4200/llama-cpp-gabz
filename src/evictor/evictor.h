@@ -111,7 +111,8 @@ struct EvictorConfig {
     enum class DimsMode { k64_255, full_256 };
     enum class PoolMode { blend, p90 };
     enum class HeadFusion { max, weighted };
-    enum class KQuant { q8_0, q4_0 };
+    enum class KQuant   { q8_0, q4_0 };
+    enum class Mode     { compact, drop };
 
     uint32_t   n_ctx                 = 8196;
     uint32_t   sink_cap              = SINK_CAP;
@@ -124,6 +125,7 @@ struct EvictorConfig {
     float      rp_entity_bonus       = 0.0f;
     float      user_turn_mult        = 1.0f;
     KQuant     kv_quant              = KQuant::q8_0;
+    Mode       mode                  = Mode::compact;
     bool       force_random          = false;
     float      eps_min               = EPS_MIN;
 };

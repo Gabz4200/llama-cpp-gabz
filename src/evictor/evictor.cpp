@@ -188,7 +188,8 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
               [this](const Chunk * a, const Chunk * b) { return chunk_score(*a) < chunk_score(*b); });
 
     // Normal pass: drop from weakest first, never T0 newest.
-    uint32_t dropped       = 0;
+    uint32_t dropped            = 0;
+    std::vector<uint32_t> dropped_cells;
     auto     try_drop_tier = [&](std::vector<Chunk> & tier) -> uint32_t {
         uint32_t d = 0;
         while (!tier.empty() && dropped < need_drop) {
@@ -198,6 +199,10 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
             auto weakest = std::min_element(tier.begin(), tier.end(), [this](const Chunk & a, const Chunk & b) {
                 return chunk_score(a) < chunk_score(b);
             });
+            // Record physical cells being dropped before erasing the chunk.
+            for (uint32_t cell = weakest->start; cell < weakest->start + weakest->n; ++cell) {
+                dropped_cells.push_back(cell);
+            }
             dropped += weakest->n;
             d += weakest->n;
             tier.erase(weakest);
@@ -247,6 +252,10 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
                   [this](const Chunk * a, const Chunk * b) { return chunk_score(*a) < chunk_score(*b); });
         size_t idx = 0;
         while (dropped < need_drop && idx < all.size()) {
+            // Record physical cells being dropped before erasing the chunk.
+            for (uint32_t cell = all[idx]->start; cell < all[idx]->start + all[idx]->n; ++cell) {
+                dropped_cells.push_back(cell);
+            }
             dropped += all[idx]->n;
             auto erase_from = [&](std::vector<Chunk> & tier) {
                 tier.erase(
@@ -263,6 +272,14 @@ void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
     last_dropped_ = dropped;
     hist_tokens_ -= dropped;
     compaction_step_++;
+
+    // Drop mode: literally free the dropped cells instead of compacting survivors.
+    if (cfg.mode == EvictorConfig::Mode::drop) {
+        if (!dropped_cells.empty()) {
+            adapter_.drop_cells(dropped_cells);
+        }
+        return;
+    }
 
     // Physical compaction via adapter.
     std::vector<CellSpan> survivors;

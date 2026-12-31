@@ -544,6 +544,7 @@ struct common_params {
     std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
     std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
     std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
+    std::string evictor_mode                = "compact"; // "compact" | "drop"
 
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;
