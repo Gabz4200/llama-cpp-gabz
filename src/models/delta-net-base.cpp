@@ -537,7 +537,8 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         ggml_tensor *        s,
         int                  il,
         ggml_tensor *        state_rows,
-        bool                 state_inplace) {
+        bool                 state_inplace,
+        int                  deltas_tok_start) {
     const auto * mctx_cur   = inp->mctx;
     const auto   kv_head    = mctx_cur->get_head();
     const uint32_t mem_size = mctx_cur->get_size();
@@ -572,8 +573,15 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
 
         ggml_tensor * write_rows = build_rs_write_rows(inp, K, n_seq_tokens, n_seqs);
 
+        // DeltaS side-channel trace: [n_layers * max_ctx * H_v], layer slice at il.
+        float * deltas_trace = cparams.evictor_deltas_trace;
+        if (deltas_trace) {
+            deltas_trace += (size_t)il * (size_t)cparams.evictor_deltas_max_ctx * (size_t)cparams.evictor_deltas_h_v;
+        }
+
         ggml_tensor * gdn_out = ggml_gated_delta_net_cache(ctx0, q, k, v, gg, bb, s, state_rows, write_rows,
-                static_cast<int>(K), static_cast<int>(mem_size));
+                static_cast<int>(K), static_cast<int>(mem_size),
+                deltas_trace, il, deltas_tok_start);
         if (raw) {
             ggml_gated_delta_net_set_raw_gates(gdn_out, gdn_raw_dt_bias, gdn_raw_a);
         }
