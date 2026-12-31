@@ -965,9 +965,6 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     if (lossy && lossy_spec_top_k > 0) {
         LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
     }
-    if (lossy && lossy_spec_top_k > 0) {
-        LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
-    }
 
     // Sample the target sequentially, preserving sampler state (prev) for
     // penalties. For the lossy gate we sample ahead one position to evaluate
@@ -986,8 +983,8 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
             return -std::numeric_limits<float>::infinity();
         };
         float z_top = -std::numeric_limits<float>::infinity();
-        for (size_t k = 0; k < cur_p->size; k++) {
-            if (cur_p->data[k].logit > z_top) z_top = cur_p->data[k].logit;
+        for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+            if (gsmpl->cur[k].logit > z_top) z_top = gsmpl->cur[k].logit;
         }
 
         bool accept_draft = (draft[i] == id);
@@ -1013,17 +1010,16 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
                 }
                 gate_ok = (outrank < (size_t) lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
-                // normalized target entropy over the candidate logits.
-                // read logits rather than cur_p[].p, which is 0 on the plain-logits path.
-                // cur_p is top-k truncated, so entropy is a lower bound on the full-vocab value
-                // (gate stays conservative: only accepts when even truncated entropy >= tau).
+                // normalized target entropy over the full candidate logits.
+                // read logits from gsmpl->cur (full vocab, size == n_vocab) rather
+                // than cur_p->data, which is top-k truncated on the plain-logits path.
                 float sum_exp = 0.0f;
-                for (size_t k = 0; k < cur_p->size; k++) {
-                    sum_exp += std::exp(cur_p->data[k].logit - z_top);
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    sum_exp += std::exp(gsmpl->cur[k].logit - z_top);
                 }
                 float H = 0.0f;
-                for (size_t k = 0; k < cur_p->size; k++) {
-                    float p = std::exp(cur_p->data[k].logit - z_top) / sum_exp;
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    float p = std::exp(gsmpl->cur[k].logit - z_top) / sum_exp;
                     if (p > 0.0f) H -= p * std::log(p);
                 }
                 float logV = std::log((float) std::max<size_t>(2, llama_vocab_n_tokens(vocab)));
@@ -1128,6 +1124,61 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
 
         const auto * cur_p = common_sampler_get_candidates(gsmpl, true);
         const auto & q     = draft_q[i];
+
+        const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+
+        // Lossy speculative decoding gates (mutually exclusive):
+        //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
+        //   top-k: accept if draft token is in target's top-k tokens.
+        if (draft[i] != id_tgt && (gsmpl->params.lossy_spec_dec || gsmpl->params.lossy_spec_top_k > 0) &&
+            !llama_vocab_is_eog(vocab, draft[i])) {
+            bool gate_ok = false;
+            if (gsmpl->params.lossy_spec_top_k > 0) {
+                float draft_logit = -std::numeric_limits<float>::infinity();
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].id == draft[i]) { draft_logit = gsmpl->cur[k].logit; break; }
+                }
+                size_t outrank = 0;
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].logit > draft_logit) outrank++;
+                }
+                gate_ok = (outrank < (size_t) gsmpl->params.lossy_spec_top_k);
+            } else if (gsmpl->params.fly_spec_use_entropy) {
+                float z_top = -std::numeric_limits<float>::infinity();
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].logit > z_top) z_top = gsmpl->cur[k].logit;
+                }
+                float sum_exp = 0.0f;
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    sum_exp += std::exp(gsmpl->cur[k].logit - z_top);
+                }
+                float H = 0.0f;
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    float p = std::exp(gsmpl->cur[k].logit - z_top) / sum_exp;
+                    if (p > 0.0f) H -= p * std::log(p);
+                }
+                float logV = std::log((float) std::max<size_t>(2, llama_vocab_n_tokens(vocab)));
+                float h = (logV > 0.0f) ? (H / logV) : 0.0f;
+                gate_ok = (h >= gsmpl->params.fly_threshold);
+            } else {
+                float temp_eff = (gsmpl->params.temp > 0.0f) ? gsmpl->params.temp : 1.0f;
+                float z_top = -std::numeric_limits<float>::infinity();
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].logit > z_top) z_top = gsmpl->cur[k].logit;
+                }
+                float draft_logit = -std::numeric_limits<float>::infinity();
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].id == draft[i]) { draft_logit = gsmpl->cur[k].logit; break; }
+                }
+                float delta_logp = (z_top - draft_logit) / temp_eff;
+                gate_ok = (delta_logp < gsmpl->params.fly_threshold);
+            }
+            if (gate_ok) {
+                common_sampler_accept(gsmpl, draft[i], true);
+                result.push_back(draft[i]);
+                continue;
+            }
+        }
 
         const bool masked = !grammar_first && grammar_should_apply(gsmpl);
         if (masked) {
