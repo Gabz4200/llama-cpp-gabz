@@ -68,4 +68,7 @@ Flags:
 
 Implementation: src/evictor/evictor.h (compute_logit_gate, LogitGateStats),
 src/evictor/ikv_adapter_llama.cpp (drop_tail_cell).
-Status: scaffolding committed; inline tail-drop in decode loop is a follow-up.
+Status: fully wired. Inline tail-drop (generation), adaptive quantile ring buffer,
+hard-cap fallback (evicts smallest saved entropy/PPL), and prefill gating via
+post-decode compaction (monotonic forward copy, pos_t unchanged, mem_recr untouched)
+are all implemented and verified. Default fast path keeps --kv-gate-prefill-logits 0.
