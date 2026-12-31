@@ -36,7 +36,7 @@ phase-6 ablation flags to tune scoring behavior at runtime.
 
 These flags live in `common/arg.cpp` and are server-oriented
 (`set_examples({LLAMA_EXAMPLE_SERVER})`). They are custom to this fork and are not in upstream
-prismml/prism.
+prismml/prism. They are also visible in `llama-cli --help` (added `LLAMA_EXAMPLE_CLI`).
 
 Defaults:
 - `evictor_nestedkiv_dims`   = `"64-255"`

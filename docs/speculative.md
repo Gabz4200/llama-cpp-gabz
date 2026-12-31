@@ -598,3 +598,59 @@ statistics ngram_map_k: #calls(b,g,a) = 6 1690 26, #gen drafts = 26, #acc drafts
 
 To measure the end-to-end effect of speculative decoding (throughput, latency, and draft acceptance) across diverse prompts, see the SPEED-Bench client in [tools/server/bench/speed-bench](../tools/server/bench/speed-bench/README.md).
 It runs against a running `llama-server` and can compare a baseline run against a speculative-decoding run.
+
+## Fork Benchmark Results (gabz fork, branch prism)
+
+Measured on `llama-cli` (in-process `llama-server`), CPU-only (i5-8250U, 8 GB RAM, AVX2, 4 threads, temp 0.0,
+greedy sampling, `-n 256`). Target: `Ternary-Bonsai-2-2B-Q2_0`. Draft: `Qwen3.5-2B-DSpark-Q4_0_DS2-hq4.gguf`.
+KV evictor flags **always on** (`--evictor-nestedkiv-dims full-256 --evictor-nestedkiv-pool p90 --evictor-nestedkiv-head-fusion weighted --evictor-rp-entity-bonus 0.20 --evictor-user-turn-mult 1.15 --evictor-kv-quant q4_0`).
+Prompt: "Write a short dialogue between two mechanics fixing an old engine."
+
+`llama-cli` does not print draft acceptance rate (server-side slot logging only), so acceptance is inferred
+from output quality and generation speed. Content quality was visually inspected for reasonableness.
+
+| Config | Generation | Quality | Notes |
+|--------|-----------|---------|-------|
+| baseline (no spec) | 9.8 t/s | good | reference |
+| draft-dspark lossless (n-max 5) | 5.9 t/s | good | draft overhead dominates; slower than no-spec |
+| draft-dspark lossless (n-max 35) | ~5.9 t/s | good | n-max clamped by draft block size |
+| `--lossy-spec-top-k 1` | 6.2 t/s | good | marginal gain |
+| `--lossy-spec-top-k 3` | 13.8 t/s | **degenerated** | +41% speed but repetition loops ("1. 1. 1.") |
+| `--lossy-spec-top-k 5` | 13.6 t/s | **degenerated** | same repetition artifact |
+| `--lossy-spec-dec --fly-threshold 0.3` | 6.6 t/s | good | gate too strict, slower than no-spec |
+| `--lossy-spec-dec --fly-threshold 1.6` | 6.4 t/s | good | marginal improvement over 0.3 |
+| `--lossy-spec-dec --fly-threshold 3.0` | 7.2 t/s | good | still slower than no-spec |
+| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 0.3` | 6.6 t/s | good | same as delta-logP 0.3 |
+| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 1.6` | 6.3 t/s | good | entropy gate too strict |
+| `--mla` | not tested | n/a | requires separate dflash draft model, none available |
+| ngram-simple | 10.0 t/s | good | self-speculative, no draft model |
+| ngram-map-k | 9.5 t/s | good | self-speculative |
+| ngram-map-k4v | 9.4 t/s | good | self-speculative |
+| ngram-mod | 9.0 t/s | good | self-speculative |
+| PQ2_0 target + mmproj, draft-dspark lossless | 6.5 t/s | good | PQ2_0 target works with DSpark draft |
+| PQ2_0 target + mmproj, `--lossy-spec-top-k 3` | 13.5 t/s | **degenerated** | same repetition artifact as Q2_0 |
+| PQ2_0 target + mmproj, `--lossy-spec-dec --fly-threshold 1.6` | 9.5 t/s | good | delta-logP gate on PQ2_0 target |
+
+### Key findings
+
+**Top-k lossy gate (`--lossy-spec-top-k`) is the clear speed winner** (+41% at k=3 vs baseline) but degenerates content quality
+at k>=3 — the model enters repetition loops ("1. 1. 1." / "Mechanism: ..."). k=1 is safe but marginal (+6%). Use with caution.
+
+**Delta-logP and entropy FLy gates are too strict** at tested thresholds (0.3–3.0). All are slower than no-spec because
+the draft model overhead (5.9 t/s lossless) is not compensated by enough loose accepts. A looser tau (beyond 3.0) may help
+but was not tested.
+
+**Lossless DSpark drafting is slower than no-spec** (5.9 vs 9.8 t/s). The draft model forward costs more than it saves
+on this small target/draft pair on CPU.
+
+**n-gram self-speculation** (ngram-simple/map-k/map-k4v/mod) gives ~9–10 t/s with good quality — competitive with baseline
+and no draft-model overhead.
+
+**PQ2_0 target + mmproj** works end-to-end with DSpark draft and both lossy gates.
+
+### Limitations
+
+- `--lossy-spec-dec` and `--fly-spec-use-entropy` are no-ops on `llama-cli` at `temp > 0` (DSpark uses rejection sampling path
+  `sample_and_accept_n_rejection` which bypasses the lossy gates). They only apply at `temp = 0` via `sample_and_accept_n`.
+- `llama-cli` does not print draft acceptance rate; it must be read from server slot logs.
+- `--mla` end-to-end not tested (no separate dflash draft model available).
