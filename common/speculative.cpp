@@ -357,6 +357,13 @@ struct common_speculative_impl_draft_dspark : public common_speculative_impl {
     int32_t mask_token_id = 0;
     int64_t draft_window  = 0;
 
+    // MLA: PLD-style n-gram lookup on the draft model before neural drafting.
+    // Enabled via --mla (params.draft.mla). When an n-gram match is found in the
+    // prompt history, tokens are copied as draft candidates and the neural draft
+    // forward is skipped for this round.
+    bool    prompt_lookup = false;
+    std::vector<llama_tokens> lookup_prompts;
+
     // vanilla Markov head weights, host-resident (loaded once at construction
     // via llama_model_dspark_get_markov): [n_vocab * n_rank] row-major, rank
     // fastest-varying. See the resample loop in draft() for how these are used.
@@ -593,6 +600,8 @@ struct common_speculative_impl_draft_dspark : public common_speculative_impl {
         rows_since_accept.assign(n_seq, 0);
         i_batch_beg.assign(n_seq, -1);
         i_batch_end.assign(n_seq, -1);
+        lookup_prompts.resize(n_seq);
+        prompt_lookup = params.draft.mla;
 
         const int32_t n_b      = (int32_t) llama_n_batch(ctx_dft);
         batch                  = llama_batch_init(/* n_tokens = */ n_b, /* embd = */ 0, /* n_seq_max = */ 1);
@@ -625,9 +634,13 @@ struct common_speculative_impl_draft_dspark : public common_speculative_impl {
         llama_batch_free(batch);
     }
 
-    void begin(llama_seq_id seq_id, const llama_tokens & /*prompt*/) override {
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
+        }
+
+        if (prompt_lookup) {
+            lookup_prompts[seq_id] = prompt;
         }
 
         // fresh generation: drop any leftover state from a prior generation
@@ -818,6 +831,20 @@ struct common_speculative_impl_draft_dspark : public common_speculative_impl {
             feat.clear();
             pos.clear();
             rows_since_accept[seq_id] = 0;  // this round's rows were just consumed
+
+            // MLA: PLD-style n-gram lookup on the draft model before neural drafting.
+            // If an n-gram match is found in the prompt history, copy tokens as draft
+            // candidates and skip the neural draft forward for this round.
+            if (prompt_lookup && dp.prompt) {
+                const int limit = dp.n_max > 0 ? std::min(params.n_max, dp.n_max) : params.n_max;
+                auto      found = common_prompt_lookup_draft(lookup_prompts[seq_id], *dp.prompt, dp.id_last, limit);
+                if (!found.empty() && found.size() >= (size_t) params.n_min) {
+                    *dp.result = std::move(found);
+                    LOG_DBG("DSpark prompt lookup: seq=%d tokens=%zu, neural draft skipped\n", seq_id,
+                            dp.result->size());
+                    continue;
+                }
+            }
 
             // --- sequential Markov resample -------------------------------
             // step_logits[k] = base_logits[k] + markov_w2(markov_w1(prev_token)),
