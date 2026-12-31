@@ -47,3 +47,25 @@ Defaults:
 - `evictor_kv_quant`         = `"q8_0"` (informational only)
 
 Implementation: `src/evictor/evictor.cpp`, `src/evictor/evictor.h`, `src/evictor/ikv_adapter_llama.cpp`.
+
+## Logit-gate mode (new)
+
+Uses the LLM's own raw pre-sampler logits to score each token with predictive
+entropy (H_t) or surprisal/NLL (I_t) or PPL, and drops low-scoring tokens from
+the 6 full-attention KV layers (mem_attn) after llama_decode. GDN (mem_recr)
+still sees every token. Mutually exclusive with compact/drop/deltas modes.
+
+Flags:
+
+    --kv-gate-mode MODE               none (default) | entropy | nll | ppl
+    --kv-gate-thresh FLOAT            nats for entropy/nll, log(ppl) for ppl
+    --kv-gate-span-expand INT         subword protection span (0 = strict, 2-4 recommended)
+    --kv-gate-keep-local INT          delay drop until exiting recent_buf (0 = pop right after decode)
+    --kv-gate-prefill-logits 0|1      gate user text during prefill (default 0)
+    --kv-gate-protect-special 0|1     protect SINK/CARD/VIS/boundary tokens (default 1)
+    --kv-gate-fallback MODE           random | keymem-nestedkv (hard-cap fallback)
+    --kv-gate-adaptive-q FLOAT        0 = fixed threshold, 0.5 = keep top 50%
+
+Implementation: src/evictor/evictor.h (compute_logit_gate, LogitGateStats),
+src/evictor/ikv_adapter_llama.cpp (drop_tail_cell).
+Status: scaffolding committed; inline tail-drop in decode loop is a follow-up.
