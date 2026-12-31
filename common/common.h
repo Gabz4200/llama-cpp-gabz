@@ -262,7 +262,8 @@ struct common_params_sampling {
     // differs from the target's sampled token is still accepted if its logit is
     // within tau of the target's top-1 logit (and it is not a control token).
     bool    lossy_spec_dec            = false;
-    float   fly_threshold            = 0.3f;  // tau: max Delta-logP for loose accept
+    float   fly_threshold            = 0.3f;  // tau: max Delta-logP for loose accept (or theta for entropy mode)
+    bool    fly_spec_use_entropy     = false; // use FLy paper's normalized target-entropy gate instead of Delta-logP
     bool    use_spec_lookahead_window = false;
     int32_t spec_lookahead_window    = 6;      // W: deferred lookahead window size
     bool    no_perf            = false;  // disable performance metrics
@@ -362,6 +363,8 @@ struct common_params_speculative_draft {
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 
     bool probabilistic = false; // sample the draft and verify by rejection, instead of argmax and match
+
+    bool mla = false; // Multi-Level Acceleration: PLD-style n-gram lookup on the draft model before neural drafting
 
     common_params_model mparams;
 

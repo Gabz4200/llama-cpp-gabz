@@ -987,11 +987,25 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
         bool accept_draft = (draft[i] == id);
         bool already_committed = false;
 
-        // Lossy FLy Delta-logP gate (raw logits; logZ cancels).
+        // Lossy FLy gate. Default: Delta-logP (raw logits; logZ cancels).
+        // Entropy mode (FLy paper): accept if normalized target entropy >= theta.
         if (!accept_draft && lossy && !llama_vocab_is_eog(vocab, draft[i])) {
-            float temp_eff = (temp > 0.0f) ? temp : 1.0f;
-            float delta_logp = (z_top - find_logit(draft[i])) / temp_eff;
-            if (delta_logp < tau) {
+            bool gate_ok = false;
+            if (gsmpl->params.fly_spec_use_entropy) {
+                float H = 0.0f;
+                for (size_t k = 0; k < cur_p->size; k++) {
+                    float p = cur_p->data[k].p;
+                    if (p > 0.0f) H -= p * std::log(p);
+                }
+                float logV = std::log((float) std::max<size_t>(2, llama_vocab_n_tokens(vocab)));
+                float h = (logV > 0.0f) ? (H / logV) : 0.0f;
+                gate_ok = (h >= tau);
+            } else {
+                float temp_eff = (temp > 0.0f) ? temp : 1.0f;
+                float delta_logp = (z_top - find_logit(draft[i])) / temp_eff;
+                gate_ok = (delta_logp < tau);
+            }
+            if (gate_ok) {
                 if (!gsmpl->params.use_spec_lookahead_window) {
                     accept_draft = true;
                 } else {

@@ -2111,6 +2111,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
 
     add_opt(common_arg(
+        {"--fly-spec-use-entropy"},
+        "use FLy paper's normalized target-entropy gate instead of Delta-logP (default: off)",
+        [](common_params & params) {
+            params.sampling.fly_spec_use_entropy = true;
+        }
+    ).set_sampling());
+
+    add_opt(common_arg(
         {"--use-spec-lookahead-window"},
         "enable the deferred lookahead window (W) for lossy spec dec",
         [](common_params & params) {
@@ -4431,6 +4439,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.draft.p_min = std::stof(value);
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_P_MIN"));
+    add_opt(common_arg(
+        {"--mla"},
+        "enable Multi-Level Acceleration: PLD-style n-gram lookup on the draft model before neural drafting (default: disabled)",
+        [](common_params & params) {
+            params.speculative.draft.mla = true;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_MLA"));
     add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},

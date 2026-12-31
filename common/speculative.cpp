@@ -1933,7 +1933,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 LOG_WRN("%s: LLAMA_DFLASH2_LOOKUP is deprecated, use LLAMA_DFLASH_LOOKUP\n", __func__);
             }
         }
-        prompt_lookup = !is_dspark && lookup_env && std::strcmp(lookup_env, "1") == 0;
+        prompt_lookup = params.draft.mla || (lookup_env && std::strcmp(lookup_env, "1") == 0);
         if (prompt_lookup) {
             lookup_prompts.resize(n_seq);
         }
