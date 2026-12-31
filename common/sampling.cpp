@@ -959,26 +959,93 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
 
     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
 
+    const bool lossy = gsmpl->params.lossy_spec_dec;
+    const float tau  = gsmpl->params.fly_threshold;
+    const float temp   = gsmpl->params.temp;
+
+    // Sample the target sequentially, preserving sampler state (prev) for
+    // penalties. For the lossy gate we sample ahead one position to evaluate
+    // the deferred lookahead window when enabled.
     size_t i = 0;
     for (; i < draft.size(); i++) {
         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
 
-        common_sampler_accept(gsmpl, id, true);
+        const auto * cur_p = common_sampler_get_candidates(gsmpl, false);
 
-        result.push_back(id);
+        // Delta-logP for the (possible) loose accept.
+        auto find_logit = [&](llama_token tok) -> float {
+            for (size_t k = 0; k < cur_p->size; k++) {
+                if (cur_p->data[k].id == tok) return cur_p->data[k].logit;
+            }
+            return -std::numeric_limits<float>::infinity();
+        };
+        float z_top = -std::numeric_limits<float>::infinity();
+        for (size_t k = 0; k < cur_p->size; k++) {
+            if (cur_p->data[k].logit > z_top) z_top = cur_p->data[k].logit;
+        }
 
-        // do not accept draft tokens after an EOG - they are not output but would stay in the context
-        // on replay the last token is from the target and can be EOG, so a trailing EOG is still accepted
-        if (draft[i] != id || (llama_vocab_is_eog(vocab, id) && i + 1 < draft.size())) {
+        bool accept_draft = (draft[i] == id);
+        bool already_committed = false;
+
+        // Lossy FLy Delta-logP gate (raw logits; logZ cancels).
+        if (!accept_draft && lossy && !llama_vocab_is_eog(vocab, draft[i])) {
+            float temp_eff = (temp > 0.0f) ? temp : 1.0f;
+            float delta_logp = (z_top - find_logit(draft[i])) / temp_eff;
+            if (delta_logp < tau) {
+                if (!gsmpl->params.use_spec_lookahead_window) {
+                    accept_draft = true;
+                } else {
+                    const int W = gsmpl->params.spec_lookahead_window;
+                    // Save sampler state for rollback.
+                    ring_buffer<llama_token> prev_saved = gsmpl->prev;
+                    struct llama_sampler * chain_saved = llama_sampler_clone(gsmpl->chain);
+
+                    // Commit the candidate draft token so future samples use it.
+                    common_sampler_accept(gsmpl, draft[i], true);
+
+                    int mismatches = 0;
+                    int limit = std::min((int)draft.size(), (int)i + 1 + W);
+                    for (int k = (int)i + 1; k < limit; k++) {
+                        const llama_token nid = common_sampler_sample(gsmpl, ctx, idxs[k], grammar_first);
+                        if (nid != draft[k]) {
+                            mismatches++;
+                        }
+                    }
+
+                    if (mismatches == 0) {
+                        accept_draft = true;
+                        already_committed = true;
+                        // keep committed state; free the saved clone
+                        llama_sampler_free(chain_saved);
+                    } else {
+                        accept_draft = false;
+                        // rollback sampler state
+                        gsmpl->prev = prev_saved;
+                        llama_sampler_free(gsmpl->chain);
+                        gsmpl->chain = chain_saved;
+                    }
+                }
+            }
+        }
+
+        if (accept_draft) {
+            if (!already_committed) {
+                common_sampler_accept(gsmpl, draft[i], true);
+            }
+            result.push_back(draft[i]);
+            if (llama_vocab_is_eog(vocab, draft[i]) && i + 1 < draft.size()) {
+                break;
+            }
+        } else {
+            common_sampler_accept(gsmpl, id, true);
+            result.push_back(id);
             break;
         }
     }
 
     if (i == draft.size()) {
         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
-
         common_sampler_accept(gsmpl, id, true);
-
         result.push_back(id);
     }
 

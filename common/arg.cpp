@@ -2093,6 +2093,39 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.ignore_eos = true;
         }
     ).set_sampling());
+
+    add_opt(common_arg(
+        {"--lossy-spec-dec"},
+        "enable lossy speculative decoding (FLy): relax exact-match verification using a Delta-logP gate",
+        [](common_params & params) {
+            params.sampling.lossy_spec_dec = true;
+        }
+    ).set_sampling());
+
+    add_opt(common_arg(
+        {"--fly-threshold"}, "N",
+        string_format("lossy spec dec Delta-logP threshold tau (default: %.2f)", (double)params.sampling.fly_threshold),
+        [](common_params & params, const std::string & value) {
+            params.sampling.fly_threshold = std::stof(value);
+        }
+    ).set_sampling());
+
+    add_opt(common_arg(
+        {"--use-spec-lookahead-window"},
+        "enable the deferred lookahead window (W) for lossy spec dec",
+        [](common_params & params) {
+            params.sampling.use_spec_lookahead_window = true;
+        }
+    ).set_sampling());
+
+    add_opt(common_arg(
+        {"--spec-look-ahead-window"}, "N",
+        string_format("lookahead window size W for lossy spec dec (default: %d); implies --use-spec-lookahead-window", params.sampling.spec_lookahead_window),
+        [](common_params & params, const std::string & value) {
+            params.sampling.spec_lookahead_window = std::stoi(value);
+            params.sampling.use_spec_lookahead_window = true;
+        }
+    ).set_sampling());
     add_opt(common_arg(
         {"--temp", "--temperature"}, "N",
         string_format("temperature (default: %.2f)", (double)params.sampling.temp),

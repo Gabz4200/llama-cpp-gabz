@@ -257,6 +257,14 @@ struct common_params_sampling {
     float   mirostat_tau       = 5.00f;  // target entropy
     float   mirostat_eta       = 0.10f;  // learning rate
     bool    ignore_eos         = false;
+    // Lossy speculative decoding (FLy): relax exact-match verification using a
+    // Delta-logP gate on the target logits. When enabled, a draft token that
+    // differs from the target's sampled token is still accepted if its logit is
+    // within tau of the target's top-1 logit (and it is not a control token).
+    bool    lossy_spec_dec            = false;
+    float   fly_threshold            = 0.3f;  // tau: max Delta-logP for loose accept
+    bool    use_spec_lookahead_window = false;
+    int32_t spec_lookahead_window    = 6;      // W: deferred lookahead window size
     bool    no_perf            = false;  // disable performance metrics
     bool    timing_per_token   = false;
 
