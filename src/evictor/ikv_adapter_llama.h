@@ -22,6 +22,7 @@ class IKVAdapterLlama : public IKVAdapter {
     uint32_t              n_cells() const override;
     std::vector<uint32_t> decode_slice(const int32_t * tokens, uint32_t n) override;
     void                  drop_cells(const std::vector<uint32_t> & cells) override;
+    void                  drop_tail_cell(uint32_t cell) override;
     uint32_t              drop_oldest(uint32_t n, uint32_t protect) override;
     bool                  compact_keep_ranges(const std::vector<CellSpan> & survivors) override;
 

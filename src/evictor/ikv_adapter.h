@@ -47,6 +47,7 @@ class IKVAdapter {
 
     // Drop the given cells from the adapter.
     virtual void drop_cells(const std::vector<uint32_t> & cells) = 0;
+    virtual void drop_tail_cell(uint32_t cell) = 0; // O(1) tail-pop single cell
 
     // Drop the n oldest cells within the given budget. Returns the number
     // of cells actually dropped.

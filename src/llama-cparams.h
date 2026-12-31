@@ -92,4 +92,12 @@ struct llama_cparams {
     int         evictor_deltas_h_v     = 0;
     int         evictor_deltas_n_layers = 0;
     float       evictor_lambda_delta   = 0.0f;
+    std::string kv_gate_mode           = "none";
+    float       kv_gate_thresh         = 0.0f;
+    int         kv_gate_span_expand    = 0;
+    int         kv_gate_keep_local     = 0;
+    bool        kv_gate_prefill_logits = false;
+    bool        kv_gate_protect_special= true;
+    std::string kv_gate_fallback       = "keymem-nestedkv";
+    float       kv_gate_adaptive_q     = 0.0f;
 };

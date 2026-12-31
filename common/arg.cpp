@@ -1864,6 +1864,57 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.evictor_lambda_delta = (float)std::atof(value.c_str());
         }).set_env("LLAMA_ARG_EVICTOR_LAMBDA_DELTA").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
+        {"--kv-gate-mode"}, "MODE",
+        "Logit-gate eviction mode: 'none' (default), 'entropy', 'nll', or 'ppl'. Mutually exclusive with --evictor-mode deltas/drop.",
+        [](common_params & params, const std::string & value) {
+            if (value != "none" && value != "entropy" && value != "nll" && value != "ppl") {
+                throw std::runtime_error(string_format("error: unknown value for --kv-gate-mode: '%s'\n", value.c_str()));
+            }
+            params.kv_gate_mode = value;
+        }).set_env("LLAMA_ARG_KV_GATE_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-thresh"}, "FLOAT",
+        "Threshold for --kv-gate-mode (nats for entropy/nll, log(ppl) for ppl)",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_thresh = (float)std::atof(value.c_str());
+        }).set_env("LLAMA_ARG_KV_GATE_THRESH").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-span-expand"}, "INT",
+        "Span expansion for subword protection (0 = strict, 2-4 recommended)",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_span_expand = std::stoi(value);
+        }).set_env("LLAMA_ARG_KV_GATE_SPAN_EXPAND").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-keep-local"}, "INT",
+        "Delay drop until exiting recent_buf (0 = pop right after decode)",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_keep_local = std::stoi(value);
+        }).set_env("LLAMA_ARG_KV_GATE_KEEP_LOCAL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-prefill-logits"}, "0|1",
+        "Gate user text during prefill (micro-batched logits_all)",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_prefill_logits = (value == "1" || value == "true");
+        }).set_env("LLAMA_ARG_KV_GATE_PREFILL_LOGITS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-protect-special"}, "0|1",
+        "Protect SINK/CARD/VIS/boundary tokens from dropping",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_protect_special = (value == "1" || value == "true");
+        }).set_env("LLAMA_ARG_KV_GATE_PROTECT_SPECIAL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-fallback"}, "MODE",
+        "Hard-cap fallback evictor: 'random' or 'keymem-nestedkv'",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_fallback = value;
+        }).set_env("LLAMA_ARG_KV_GATE_FALLBACK").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--kv-gate-adaptive-q"}, "FLOAT",
+        "Adaptive quantile (0 = fixed threshold, 0.5 = keep top 50%)",
+        [](common_params & params, const std::string & value) {
+            params.kv_gate_adaptive_q = (float)std::atof(value.c_str());
+        }).set_env("LLAMA_ARG_KV_GATE_ADAPTIVE_Q").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
         [](common_params & params, const std::string & value) {

@@ -55,6 +55,17 @@ void IKVAdapterLlama::drop_cells(const std::vector<uint32_t> & cells) {
     }
 }
 
+void IKVAdapterLlama::drop_tail_cell(uint32_t cell) {
+    if (!kv_) {
+        return;
+    }
+    // O(1) tail-pop a single cell: free it so the allocation cursor can reuse it.
+    auto & cells_obj = const_cast<llama_kv_cells &>(kv_->get_cells(0));
+    if (!cells_obj.is_empty(cell)) {
+        cells_obj.rm(cell);
+    }
+}
+
 uint32_t IKVAdapterLlama::drop_oldest(uint32_t n, uint32_t protect) {
     if (!kv_) {
         return 0;

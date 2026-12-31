@@ -1800,6 +1800,14 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.evictor_kv_quant            = params.evictor_kv_quant;
     cparams.evictor_mode                = params.evictor_mode;
     cparams.evictor_lambda_delta        = params.evictor_lambda_delta;
+    cparams.kv_gate_mode                = params.kv_gate_mode;
+    cparams.kv_gate_thresh              = params.kv_gate_thresh;
+    cparams.kv_gate_span_expand         = params.kv_gate_span_expand;
+    cparams.kv_gate_keep_local          = params.kv_gate_keep_local;
+    cparams.kv_gate_prefill_logits      = params.kv_gate_prefill_logits;
+    cparams.kv_gate_protect_special     = params.kv_gate_protect_special;
+    cparams.kv_gate_fallback            = params.kv_gate_fallback;
+    cparams.kv_gate_adaptive_q          = params.kv_gate_adaptive_q;
     cparams.evictor_deltas_trace        = params.evictor_deltas_trace;
     cparams.evictor_deltas_max_ctx      = params.evictor_deltas_max_ctx;
     cparams.evictor_deltas_h_v          = params.evictor_deltas_h_v;

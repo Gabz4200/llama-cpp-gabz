@@ -591,11 +591,13 @@ llama_context::llama_context(
         ecfg.kv_quant = (params.evictor_kv_quant == "q4_0")
                             ? evictor::EvictorConfig::KQuant::q4_0
                             : evictor::EvictorConfig::KQuant::q8_0;
-        ecfg.mode = (params.evictor_mode == "drop")
-                        ? evictor::EvictorConfig::Mode::drop
-                        : (params.evictor_mode == "deltas")
-                            ? evictor::EvictorConfig::Mode::deltas
-                            : evictor::EvictorConfig::Mode::compact;
+        ecfg.mode = (params.kv_gate_mode != "none")
+                        ? evictor::EvictorConfig::Mode::logitgate
+                        : (params.evictor_mode == "drop")
+                            ? evictor::EvictorConfig::Mode::drop
+                            : (params.evictor_mode == "deltas")
+                                ? evictor::EvictorConfig::Mode::deltas
+                                : evictor::EvictorConfig::Mode::compact;
 
         // DeltaS side-channel trace buffer (only when Mode::deltas with lambda > 0).
         if (params.evictor_mode == "deltas" && params.evictor_lambda_delta > 0.0f) {
@@ -621,6 +623,23 @@ llama_context::llama_context(
             ecfg.deltas_max_ctx        = 0;
             ecfg.deltas_h_v            = 0;
             ecfg.deltas_n_layers       = 0;
+        }
+        // Logit-gate config (only meaningful when Mode::logitgate).
+        if (params.kv_gate_mode != "none") {
+            ecfg.kv_gate_mode = (params.kv_gate_mode == "entropy")
+                                    ? evictor::EvictorConfig::GateMetric::ENTROPY
+                                    : (params.kv_gate_mode == "nll")
+                                        ? evictor::EvictorConfig::GateMetric::NLL
+                                        : (params.kv_gate_mode == "ppl")
+                                            ? evictor::EvictorConfig::GateMetric::PPL
+                                            : evictor::EvictorConfig::GateMetric::NONE;
+            ecfg.kv_gate_thresh         = params.kv_gate_thresh;
+            ecfg.kv_gate_span_expand    = params.kv_gate_span_expand;
+            ecfg.kv_gate_keep_local     = params.kv_gate_keep_local;
+            ecfg.kv_gate_prefill_logits = params.kv_gate_prefill_logits;
+            ecfg.kv_gate_protect_special= params.kv_gate_protect_special;
+            ecfg.kv_gate_fallback       = params.kv_gate_fallback;
+            ecfg.kv_gate_adaptive_q     = params.kv_gate_adaptive_q;
         }
         // Control: pure PRNG scorer (Random control baseline); set via env, no CLI flag.
         ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
@@ -4726,6 +4745,14 @@ llama_context_params llama_context_default_params() {
         /*.evictor_kv_quant            =*/ "q8_0",
         /*.evictor_mode                =*/ "compact",
         /*.evictor_lambda_delta        =*/ 0.0f,
+        /*.kv_gate_mode                =*/ "none",
+        /*.kv_gate_thresh              =*/ 0.0f,
+        /*.kv_gate_span_expand         =*/ 0,
+        /*.kv_gate_keep_local          =*/ 0,
+        /*.kv_gate_prefill_logits      =*/ false,
+        /*.kv_gate_protect_special     =*/ true,
+        /*.kv_gate_fallback            =*/ "keymem-nestedkv",
+        /*.kv_gate_adaptive_q          =*/ 0.0f,
         /*.evictor_deltas_trace        =*/ nullptr,
         /*.evictor_deltas_max_ctx      =*/ 0,
         /*.evictor_deltas_h_v          =*/ 0,

@@ -51,6 +51,46 @@ struct Chunk {
     Role     role            = Role::USER;
 };
 
+// Logit-gate scorer: single-pass numerically stable entropy/surprisal.
+struct LogitGateStats {
+    float entropy_nats = 0.0f;
+    float nll_nats     = 0.0f;
+    float ppl          = 1.0f;
+};
+
+static inline LogitGateStats compute_logit_gate(const float * logits, int n_vocab, int32_t target_id) {
+    LogitGateStats out{0.0f, 0.0f, 1.0f};
+    if (n_vocab <= 0 || !logits) return out;
+    double m = (double) logits[0];
+    double Z = 1.0;
+    double S = 0.0;
+    for (int i = 1; i < n_vocab; ++i) {
+        const double z = (double) logits[i];
+        if (!std::isfinite(z)) continue;
+        if (z > m) {
+            const double d = m - z;
+            const double r = std::exp(d);
+            S = r * (S + d * Z);
+            Z = r * Z + 1.0;
+            m = z;
+        } else {
+            const double d = z - m;
+            const double e = std::exp(d);
+            Z += e;
+            S += d * e;
+        }
+    }
+    const double logZ = std::log(Z);
+    const double H    = std::max(0.0, logZ - (S / Z));
+    out.entropy_nats = (float) H;
+    if (target_id >= 0 && target_id < n_vocab && std::isfinite(logits[target_id])) {
+        double nll = std::max(0.0, (m + logZ) - (double) logits[target_id]);
+        out.nll_nats = (float) nll;
+        out.ppl      = (float) std::exp(std::min(nll, 80.0));
+    }
+    return out;
+}
+
 // KeyMem bucket with capacity and token tracking.
 struct Bucket {
     uint32_t id          = 0;
@@ -137,7 +177,7 @@ struct EvictorConfig {
     enum class PoolMode { blend, p90 };
     enum class HeadFusion { max, weighted };
     enum class KQuant   { q8_0, q4_0 };
-    enum class Mode     { compact, drop, deltas };
+    enum class Mode     { compact, drop, deltas, logitgate };
 
     uint32_t   n_ctx                 = 8196;
     uint32_t   sink_cap              = SINK_CAP;
@@ -160,6 +200,17 @@ struct EvictorConfig {
     int        deltas_max_ctx        = 0;       // max context tokens
     int        deltas_h_v            = 0;       // num value heads
     int        deltas_n_layers       = 0;       // number of GDN layers
+
+    // Logit-gate config. Only used when mode == Mode::logitgate.
+    enum class GateMetric { NONE = 0, ENTROPY = 1, NLL = 2, PPL = 3 };
+    GateMetric kv_gate_mode          = GateMetric::NONE;
+    float      kv_gate_thresh        = 0.0f;   // nats (entropy/nll) or log(ppl)
+    int        kv_gate_span_expand   = 0;      // 0 = strict immediate drop
+    int        kv_gate_keep_local    = 0;      // 0 = pop right after decode
+    bool       kv_gate_prefill_logits= false;  // gate user text too
+    bool       kv_gate_protect_special = true;
+    std::string kv_gate_fallback     = "keymem-nestedkv"; // random|keymem-nestedkv
+    float      kv_gate_adaptive_q    = 0.0f;   // 0 = fixed threshold
 };
 
 class Evictor {
@@ -200,6 +251,7 @@ class Evictor {
     void deltas_update_tokens(uint32_t n_new_tokens, uint32_t tok_start, Modality mod);
     float  deltas_lambda() const { return cfg.lambda_delta; }
     bool   deltas_enabled()  const { return cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f; }
+    bool   logitgate_enabled() const { return cfg.mode == EvictorConfig::Mode::logitgate; }
 
     const std::vector<Chunk> & t0() const { return t0_; }
 

@@ -401,6 +401,14 @@ extern "C" {
         std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
         std::string evictor_mode                = "compact"; // "compact" | "drop" | "deltas"
         float       evictor_lambda_delta        = 0.0f;      // DeltaS rescue boost weight (0 = disabled)
+        std::string kv_gate_mode                = "none";   // "none" | "entropy" | "nll" | "ppl"
+        float       kv_gate_thresh              = 0.0f;     // nats (entropy/nll) or log(ppl)
+        int         kv_gate_span_expand         = 0;        // 0 = strict immediate drop
+        int         kv_gate_keep_local          = 0;        // 0 = pop right after decode
+        bool        kv_gate_prefill_logits      = false;    // gate user text too
+        bool        kv_gate_protect_special     = true;     // protect SINK/CARD/VIS/boundaries
+        std::string kv_gate_fallback            = "keymem-nestedkv"; // random|keymem-nestedkv
+        float       kv_gate_adaptive_q          = 0.0f;     // 0 = fixed threshold
         float *     evictor_deltas_trace        = nullptr;   // side-channel trace buffer [n_layers * max_ctx * H_v]
         int         evictor_deltas_max_ctx      = 0;         // max context tokens for trace indexing
         int         evictor_deltas_h_v          = 0;         // num value heads for trace indexing
