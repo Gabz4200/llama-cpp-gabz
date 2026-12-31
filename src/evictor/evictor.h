@@ -252,6 +252,12 @@ class Evictor {
     float  deltas_lambda() const { return cfg.lambda_delta; }
     bool   deltas_enabled()  const { return cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f; }
     bool   logitgate_enabled() const { return cfg.mode == EvictorConfig::Mode::logitgate; }
+    // Record saved metric (entropy/nll) for a cell (used by hard-cap fallback).
+    void   kv_gate_record(uint32_t cell, float val) {
+        if (cell >= kv_gate_saved_.size()) kv_gate_saved_.resize(cell + 1, 0.0f);
+        kv_gate_saved_[cell] = val;
+    }
+    const std::vector<float> & kv_gate_saved() const { return kv_gate_saved_; }
     // Logit-gate config accessors.
     EvictorConfig::GateMetric kv_gate_mode() const { return cfg.kv_gate_mode; }
     float  kv_gate_thresh() const { return cfg.kv_gate_thresh; }
@@ -306,6 +312,7 @@ class Evictor {
 
     // DeltaS: per-token z-scored innovation (4 B/tok), indexed [tok - rollover_base_].
     std::vector<float> deltas_tok_;
+    std::vector<float> kv_gate_saved_;  // per-cell saved entropy/nll for logit-gate hard-cap fallback
     // Welford stats per (layer_gdn, head_v): [deltas_n_layers * deltas_h_v].
     std::vector<WelfordStat> deltas_stats_;
     uint32_t deltas_tok_count_ = 0;  // tokens written into deltas_tok_ so far

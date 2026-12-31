@@ -2462,6 +2462,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         auto st = evictor::compute_logit_gate(kv_gate_prev_logits_.data(), (int) n_vocab, X);
         const float val = (evictor_->kv_gate_mode() == evictor::EvictorConfig::GateMetric::ENTROPY)
                               ? st.entropy_nats : st.nll_nats;
+        kv_gate_last_val_ = val;
         // adaptive quantile: if q>0, compute threshold from ring buffer
         float thresh = evictor_->kv_gate_thresh();
         if (evictor_->kv_gate_adaptive_q() > 0.0f && !kv_gate_ring_.empty()) {
@@ -2938,6 +2939,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             evictor_->resync_from_adapter();
         }
 
+        // Logit-gate: record saved metric for the decoded cell.
+        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
+            n_tokens_all == 1 && !cells.empty()) {
+            evictor_->kv_gate_record(cells.back(), kv_gate_last_val_);
+        }
         // Logit-gate: tail-drop mem_attn cell if !keep_X (single-token path).
         if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
             n_tokens_all == 1 && kv_gate_do_taildrop && !cells.empty()) {

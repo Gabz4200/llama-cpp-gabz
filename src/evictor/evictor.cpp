@@ -214,6 +214,28 @@ float Evictor::chunk_score(const Chunk & c) const {
 /// Phases: cascade promote → score & sort → try drop weakest tier → T3 merge-pair backstop → hard-ceiling termination loop.
 /// Complexity: O(total_chunks log total_chunks) due to sorting, with bounded tier passes.
 void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
+    // Logit-gate hard-cap fallback: evict cells with smallest saved entropy/PPL.
+    if (cfg.mode == EvictorConfig::Mode::logitgate) {
+        uint32_t used = adapter_.used_kv();
+        if (used == 0) return;
+        uint32_t need = n_new;
+        if (need > used) need = used;
+        std::vector<uint32_t> idx(used);
+        for (uint32_t i = 0; i < used; i++) idx[i] = i;
+        std::sort(idx.begin(), idx.end(), [this](uint32_t a, uint32_t b) {
+            float va = (a < kv_gate_saved_.size()) ? kv_gate_saved_[a] : 0.0f;
+            float vb = (b < kv_gate_saved_.size()) ? kv_gate_saved_[b] : 0.0f;
+            return va < vb;
+        });
+        std::vector<uint32_t> to_drop(idx.begin(), idx.begin() + need);
+        adapter_.drop_cells(to_drop);
+        logical_tokens_ = (logical_tokens_ > need) ? logical_tokens_ - need : 0;
+        hist_tokens_ = (hist_tokens_ > need) ? hist_tokens_ - need : 0;
+        last_dropped_ = need;
+        compaction_step_++;
+        return;
+    }
+
     // Under-budget gate: if total usage is already at/below cap, no drops.
     if (used_kv() <= cfg.n_ctx) {
         return;

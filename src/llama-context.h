@@ -355,6 +355,7 @@ private:
     std::vector<float> kv_gate_prev_logits_;
     bool               kv_gate_prev_valid_ = false;
     int                kv_gate_span_cooldown_ = 0;
+    float              kv_gate_last_val_ = 0.0f;
     // Adaptive quantile ring buffer (last 1024 non-protected val readings).
     std::vector<float> kv_gate_ring_;
     size_t             kv_gate_ring_pos_ = 0;
