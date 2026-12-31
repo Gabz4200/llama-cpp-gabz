@@ -458,6 +458,29 @@ window. `--spec-look-ahead-window N` sets `W` (default: 6) and implies `--use-sp
 For short drafts (e.g. DSpark with `n_max = 5`) there is little room to amortize a 6-token window, so it
 may not help and can be left off.
 
+#### `--lossy-spec-top-k N` — top-k lossy gate
+
+An alternative lossy gate, mutually exclusive with `--lossy-spec-dec`. When set to a value greater
+than 0, a mismatched draft token is accepted if it ranks among the target model's top-K most likely
+tokens at that position (checked against the target's candidate list). If the draft token is not in
+the top-K, verification stops at that position and the target's token is used.
+
+Like `--lossy-spec-dec`, it skips exact-match verification and can increase committed tokens per
+round at the cost of occasionally accepting a lower-probability token. It works with any draft
+backend (simple, mtp, eagle3, dflash, dspark) because the gate runs at verification time on the
+target model's logits, independent of how the draft was generated.
+
+```
+--lossy-spec-top-k    N
+                                        enable top-k lossy speculative decoding: accept a draft
+                                        token if it is among the target's top-K tokens
+                                        (0 = disabled, mutually exclusive with --lossy-spec-dec)
+                                        (default: 0)
+```
+
+If both `--lossy-spec-dec` and `--lossy-spec-top-k` are passed, `--lossy-spec-top-k` wins and a
+warning is printed.
+
 #### `--mla` — Multi-Level Acceleration (PLD-style n-gram lookup on the draft)
 
 ```
