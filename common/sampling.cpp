@@ -993,7 +993,11 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
         // Lossy speculative decoding gates (mutually exclusive):
         //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
         //   top-k: accept if draft token is in target's top-k tokens.
-        if (!accept_draft && (lossy || lossy_spec_top_k > 0) && !llama_vocab_is_eog(vocab, draft[i])) {
+        // Repetition guard for the top-k lossy gate: refuse to loose-accept a
+        // draft token that is identical to the last committed token, which is
+        // what drives the "1. 1. 1." degeneration at k>=3.
+        const bool repeat_guard = (lossy_spec_top_k > 0 && !result.empty() && draft[i] == result.back());
+        if (!accept_draft && (lossy || lossy_spec_top_k > 0) && !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard) {
             bool gate_ok = false;
             if (lossy_spec_top_k > 0) {
                 // top-k lossy gate: accept the draft token if it ranks among the
@@ -1008,6 +1012,9 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
                         outrank++;
                     }
                 }
+                // Hybrid gate: top-k membership AND a Delta-logP bound, so a
+                // token that is merely in the top-k but far below top-1 (which
+                // causes repetition drift) is rejected.
                 gate_ok = (outrank < (size_t) lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
                 // normalized target entropy over the full candidate logits.
@@ -1130,8 +1137,9 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
         // Lossy speculative decoding gates (mutually exclusive):
         //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
         //   top-k: accept if draft token is in target's top-k tokens.
+        const bool repeat_guard_r = (gsmpl->params.lossy_spec_top_k > 0 && !result.empty() && draft[i] == result.back());
         if (draft[i] != id_tgt && (gsmpl->params.lossy_spec_dec || gsmpl->params.lossy_spec_top_k > 0) &&
-            !llama_vocab_is_eog(vocab, draft[i])) {
+            !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard_r) {
             bool gate_ok = false;
             if (gsmpl->params.lossy_spec_top_k > 0) {
                 float draft_logit = -std::numeric_limits<float>::infinity();
@@ -1142,6 +1150,7 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
                 for (size_t k = 0; k < gsmpl->cur.size(); k++) {
                     if (gsmpl->cur[k].logit > draft_logit) outrank++;
                 }
+                // Hybrid gate: top-k membership AND a Delta-logP bound.
                 gate_ok = (outrank < (size_t) gsmpl->params.lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
                 float z_top = -std::numeric_limits<float>::infinity();
