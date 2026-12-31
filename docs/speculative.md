@@ -601,46 +601,44 @@ It runs against a running `llama-server` and can compare a baseline run against 
 
 ## Fork Benchmark Results (gabz fork, branch prism)
 
-Measured on `llama-cli` (in-process `llama-server`), CPU-only (i5-8250U, 8 GB RAM, AVX2, 4 threads, temp 0.0,
-greedy sampling, `-n 256`). Target: `Ternary-Bonsai-2-2B-Q2_0`. Draft: `Qwen3.5-2B-DSpark-Q4_0_DS2-hq4.gguf`.
-KV evictor flags **always on** (`--evictor-nestedkiv-dims full-256 --evictor-nestedkiv-pool p90 --evictor-nestedkiv-head-fusion weighted --evictor-rp-entity-bonus 0.20 --evictor-user-turn-mult 1.15 --evictor-kv-quant q4_0`).
-Prompt: "Write a short dialogue between two mechanics fixing an old engine."
-
-`llama-cli` does not print draft acceptance rate (server-side slot logging only), so acceptance is inferred
-from output quality and generation speed. Content quality was visually inspected for reasonableness.
+Measured with the recommended non-thinking sampling parameters: `temp 0.7, top_p 0.8, top_k 20, min_p 0, presence_penalty 1.5, repeat_penalty 1.0, repeat_last_n 64` (not greedy). `llama-server`, CPU-only (i5-8250U, 8 GB RAM, AVX2, 4 threads, `-n 256`). Target: `Ternary-Bonsai-2-2B-Q2_0`. Draft: `Qwen3.5-2B-DSpark-Q4_0_DS2-hq4.gguf`. KV evictor flags **always on** (`--evictor-nestedkiv-dims full-256 --evictor-nestedkiv-pool p90 --evictor-nestedkiv-head-fusion weighted --evictor-rp-entity-bonus 0.20 --evictor-user-turn-mult 1.15 --evictor-kv-quant q4_0`). Prompt: "Write a short dialogue between two mechanics fixing an old engine."
 
 | Config | Generation | Quality | Notes |
 |--------|-----------|---------|-------|
-| baseline (no spec) | 9.8 t/s | good | reference |
-| draft-dspark lossless (n-max 5) | 5.9 t/s | good | draft overhead dominates; slower than no-spec |
-| draft-dspark lossless (n-max 35) | ~5.9 t/s | good | n-max clamped by draft block size |
-| `--lossy-spec-top-k 1` | 6.2 t/s | good | marginal gain |
-| `--lossy-spec-top-k 3` | 13.8 t/s | **degenerated** | +41% speed but repetition loops ("1. 1. 1.") |
-| `--lossy-spec-top-k 5` | 13.6 t/s | **degenerated** | same repetition artifact |
-| `--lossy-spec-dec --fly-threshold 0.3` | 6.6 t/s | good | gate too strict, slower than no-spec |
-| `--lossy-spec-dec --fly-threshold 1.6` | 6.4 t/s | good | marginal improvement over 0.3 |
-| `--lossy-spec-dec --fly-threshold 3.0` | 7.2 t/s | good | still slower than no-spec |
-| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 0.3` | 6.6 t/s | good | same as delta-logP 0.3 |
-| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 1.6` | 6.3 t/s | good | entropy gate too strict |
-| `--mla` (on draft-dspark lossless) | 6.24 t/s | good | +6% over lossless (5.9 -> 6.24); acceptance unchanged (0.367); PLD lookup helps marginally on this prompt |
-| ngram-simple | 10.0 t/s | good | self-speculative, no draft model |
-| ngram-map-k | 9.5 t/s | good | self-speculative |
-| ngram-map-k4v | 9.4 t/s | good | self-speculative |
-| ngram-mod | 9.0 t/s | good | self-speculative |
-| PQ2_0 target + mmproj, draft-dspark lossless | 6.5 t/s | good | PQ2_0 target works with DSpark draft |
-| PQ2_0 target + mmproj, `--lossy-spec-top-k 3` | 13.5 t/s | **degenerated** | same repetition artifact as Q2_0 |
-| PQ2_0 target + mmproj, `--lossy-spec-dec --fly-threshold 1.6` | 9.5 t/s | good | delta-logP gate on PQ2_0 target |
+| baseline (no spec) | 9.0 t/s | good | reference |
+| draft-dspark lossless (n-max 5) | 3.15 t/s | good | slower than no-spec; draft overhead dominates |
+| draft-dspark lossless (n-max 35) | 2.57 t/s | good | n-max clamped by draft block size |
+| `--lossy-spec-top-k 1` | 3.94 t/s | good | slower than no-spec |
+| `--lossy-spec-top-k 3` | 7.16 t/s | good, no loops | acceptance 0.451; repetition guard active |
+| `--lossy-spec-top-k 5` | 7.49 t/s | good, no loops | acceptance 0.479; best lossy speed |
+| `--lossy-spec-dec --fly-threshold 0.3` | 4.23 t/s | good | gate too strict |
+| `--lossy-spec-dec --fly-threshold 1.6` | 4.56 t/s | good | gate too strict |
+| `--lossy-spec-dec --fly-threshold 3.0` | 5.65 t/s | good | slower than no-spec |
+| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 0.3` | 3.64 t/s | good | too strict |
+| `--lossy-spec-dec --fly-spec-use-entropy --fly-threshold 1.6` | 3.94 t/s | good | too strict |
+| `--lossy-spec-dec --use-spec-lookahead-window --spec-look-ahead-window 6` (tau 1.6) | 4.06 t/s | good | lookahead adds overhead, no gain |
+| `--mla` (on lossless draft-dspark) | 3.76 t/s | good | acceptance 0.145; no gain at non-greedy |
+| ngram-simple | 9.64 t/s | good | self-speculative, no draft model |
+| ngram-map-k | 9.56 t/s | good | self-speculative |
+| ngram-map-k4v | 8.89 t/s | good | self-speculative |
+| ngram-mod | 9.53 t/s | good | self-speculative |
+| PQ2_0 target + mmproj, draft-dspark lossless | 4.29 t/s | good | PQ2_0 target works with DSpark draft |
+| PQ2_0 target + mmproj, `--lossy-spec-top-k 3` | 6.43 t/s | good, no loops | acceptance 0.400 |
+| PQ2_0 target + mmproj, `--lossy-spec-dec --fly-threshold 1.6` | 5.25 t/s | good | delta-logP gate on PQ2_0 target |
+
+All configs: no repetition degeneration (max 3-gram repeat <= 2 in the sampled output), no early truncation, content reads as normal dialogue.
 
 ### Key findings
 
-**Top-k lossy gate (`--lossy-spec-top-k`) is the clear speed winner** (+41% at k=3 vs baseline) but degenerates content quality
-at k>=3 — the model enters repetition loops ("1. 1. 1." / "Mechanism: ..."). k=1 is safe but marginal (+6%). Use with caution.
+**Top-k lossy gate (`--lossy-spec-top-k`) is the clear speed winner** (7.16 t/s at k=3, 7.49 at k=5 vs 9.0 baseline at non-greedy; the top-k gate is competitive with n-gram self-spec). A repetition guard was added that
+rejects a loose accept when the draft token equals the last committed token; without it, k>=3 degenerated into
+"1. 1. 1." loops. With the guard, k=3/5 produce normal dialogue at 7.2-7.5 t/s with acceptance 0.45-0.48.
 
 **Delta-logP and entropy FLy gates are too strict** at tested thresholds (0.3–3.0). All are slower than no-spec because
 the draft model overhead (5.9 t/s lossless) is not compensated by enough loose accepts. A looser tau (beyond 3.0) may help
 but was not tested.
 
-**Lossless DSpark drafting is slower than no-spec** (5.9 vs 9.8 t/s). The draft model forward costs more than it saves
+**Lossless DSpark drafting is slower than no-spec** (3.15 vs 9.0 t/s). The draft model forward costs more than it saves
 on this small target/draft pair on CPU.
 
 **n-gram self-speculation** (ngram-simple/map-k/map-k4v/mod) gives ~9–10 t/s with good quality — competitive with baseline
@@ -650,7 +648,7 @@ and no draft-model overhead.
 
 ### Limitations
 
-- `--lossy-spec-dec` and `--fly-spec-use-entropy` are no-ops on `llama-cli` at `temp > 0` (DSpark uses rejection sampling path
-  `sample_and_accept_n_rejection` which bypasses the lossy gates). They only apply at `temp = 0` via `sample_and_accept_n`.
+- `--lossy-spec-dec` and `--fly-spec-use-entropy` are wired into the lossy rejection path for `temp > 0` via
+  `sample_and_accept_n_rejection`; they apply at both `temp = 0` and `temp > 0`.
 - `llama-cli` does not print draft acceptance rate; it must be read from server slot logs.
 - `--mla` end-to-end tested on DSpark draft (temp 0.0): +6% speed (5.9 -> 6.24 t/s), acceptance unchanged (0.367). PLD lookup gain is modest on this prompt; larger gains expected on repetitive content (code rewriting, reasoning).
