@@ -350,6 +350,15 @@ private:
     bool evictor_hotpath_ = true; // gate the hot-path eviction/recording (see setter above)
     // DeltaS side-channel trace buffer [n_layers * max_ctx * H_v], owned by the context.
     std::vector<float> deltas_trace_buf_;
+
+    // Logit-gate tail-drop state (single-token generation path).
+    std::vector<float> kv_gate_prev_logits_;
+    bool               kv_gate_prev_valid_ = false;
+    int                kv_gate_span_cooldown_ = 0;
+    // Adaptive quantile ring buffer (last 1024 non-protected val readings).
+    std::vector<float> kv_gate_ring_;
+    size_t             kv_gate_ring_pos_ = 0;
+    bool               kv_gate_ring_full_ = false;
     // dspark drafter: staged target-tap context window for the next decode call.
     // see llama_dspark_ctx in llama-graph.h for why this needs its own side channel
     // instead of riding batch.token/embd.

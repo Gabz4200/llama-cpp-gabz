@@ -252,6 +252,13 @@ class Evictor {
     float  deltas_lambda() const { return cfg.lambda_delta; }
     bool   deltas_enabled()  const { return cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f; }
     bool   logitgate_enabled() const { return cfg.mode == EvictorConfig::Mode::logitgate; }
+    // Logit-gate config accessors.
+    EvictorConfig::GateMetric kv_gate_mode() const { return cfg.kv_gate_mode; }
+    float  kv_gate_thresh() const { return cfg.kv_gate_thresh; }
+    int    kv_gate_span_expand() const { return cfg.kv_gate_span_expand; }
+    int    kv_gate_keep_local() const { return cfg.kv_gate_keep_local; }
+    bool   kv_gate_protect_special() const { return cfg.kv_gate_protect_special; }
+    float  kv_gate_adaptive_q() const { return cfg.kv_gate_adaptive_q; }
 
     const std::vector<Chunk> & t0() const { return t0_; }
 

@@ -2453,6 +2453,53 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // handle any pending shifts/copies
     memory_update(false);
 
+    // Logit-gate: score incoming single token X using previous logits z_{t-1}.
+    bool kv_gate_keep_X = true;
+    bool kv_gate_do_taildrop = false;
+    if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
+        n_tokens_all == 1 && kv_gate_prev_valid_ && !kv_gate_prev_logits_.empty()) {
+        const int32_t X = batch_inp.tokens[0].id;
+        auto st = evictor::compute_logit_gate(kv_gate_prev_logits_.data(), (int) n_vocab, X);
+        const float val = (evictor_->kv_gate_mode() == evictor::EvictorConfig::GateMetric::ENTROPY)
+                              ? st.entropy_nats : st.nll_nats;
+        // adaptive quantile: if q>0, compute threshold from ring buffer
+        float thresh = evictor_->kv_gate_thresh();
+        if (evictor_->kv_gate_adaptive_q() > 0.0f && !kv_gate_ring_.empty()) {
+            std::vector<float> v(kv_gate_ring_.begin(), kv_gate_ring_.end());
+            if (kv_gate_ring_full_) v.resize(kv_gate_ring_.size());
+            else v.resize(kv_gate_ring_pos_);
+            if (!v.empty()) {
+                std::sort(v.begin(), v.end());
+                size_t idx = (size_t)((1.0f - evictor_->kv_gate_adaptive_q()) * (v.size() - 1));
+                if (idx >= v.size()) idx = v.size() - 1;
+                thresh = v[idx];
+            }
+        }
+        // span cooldown
+        bool spike = (val >= thresh);
+        if (spike) {
+            kv_gate_span_cooldown_ = evictor_->kv_gate_span_expand();
+            kv_gate_keep_X = true;
+        } else if (kv_gate_span_cooldown_ > 0) {
+            --kv_gate_span_cooldown_;
+            kv_gate_keep_X = true;
+        } else {
+            kv_gate_keep_X = false;
+        }
+        kv_gate_do_taildrop = !kv_gate_keep_X;
+        // update ring buffer with non-protected val
+        if (kv_gate_ring_.size() < 1024) kv_gate_ring_.resize(1024);
+        kv_gate_ring_[kv_gate_ring_pos_] = val;
+        kv_gate_ring_pos_ = (kv_gate_ring_pos_ + 1) % kv_gate_ring_.size();
+        if (kv_gate_ring_pos_ == 0) kv_gate_ring_full_ = true;
+    }
+
+    // Headroom check for tail-drop: need 1 free cell even if popping immediately.
+    if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() && n_tokens_all == 1 &&
+        evictor_->used_kv() + 1 > 8196) {
+        evictor_->evict_to_free(1, true);
+    }
+
     // Phase 4 hard-cap skeleton: never let a decode exceed the hard cap
     // (used_kv + n_new <= n_ctx, capped at 8196). Drop oldest non-sink/card cells
     // to make room before the cache searches for a slot.
@@ -2889,6 +2936,25 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_ERROR("evictor: batch cells %u != tokens %u, resyncing",
                 static_cast<unsigned int>(cells.size()), n_tokens_all);
             evictor_->resync_from_adapter();
+        }
+
+        // Logit-gate: tail-drop mem_attn cell if !keep_X (single-token path).
+        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
+            n_tokens_all == 1 && kv_gate_do_taildrop && !cells.empty()) {
+            evict_adapter_->drop_tail_cell(cells.back());
+        }
+    }
+
+    // Logit-gate: store previous logits z_t for next token scoring.
+    if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled()) {
+        float * lg = get_logits();
+        if (lg) {
+            if (kv_gate_prev_logits_.size() != (size_t) n_vocab) kv_gate_prev_logits_.resize(n_vocab);
+            // logits for last output token: offset by last output index
+            int32_t last = output_ids.empty() ? 0 : output_ids.back();
+            if (last < 0) last = 0;
+            for (int i = 0; i < (int) n_vocab; i++) kv_gate_prev_logits_[i] = lg[(size_t) last * n_vocab + i];
+            kv_gate_prev_valid_ = true;
         }
     }
 
