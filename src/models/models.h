@@ -117,8 +117,7 @@ struct llm_build_delta_net_base : public llm_graph_context {
             ggml_tensor *        s,
             int                  il,
             ggml_tensor *        state_rows = nullptr,
-            bool                 state_inplace = false,
-            int                  deltas_tok_start = 0);
+            bool                 state_inplace = false);
 };
 
 struct llm_build_lfm_base : public llm_graph_context {

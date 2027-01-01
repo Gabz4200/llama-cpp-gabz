@@ -279,7 +279,7 @@ static path_result run_inplace(const gdn_case & c, const gdn_inputs & in) {
     ggml_cgraph * gf = ggml_new_graph(ctx);
 
     ggml_tensor * gdn_out = ggml_gated_delta_net_cache(ctx, t.q, t.k, t.v, t.g, t.beta, t.cache,
-            t.rows_in, t.rows_out, (int) c.K, (int) c.mem_size, nullptr, 0, 0, 0);
+            t.rows_in, t.rows_out, (int) c.K, (int) c.mem_size);
     if (c.raw_gates) {
         ggml_gated_delta_net_set_raw_gates(gdn_out, t.dt_bias, t.a);
     }
