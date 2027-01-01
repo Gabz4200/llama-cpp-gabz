@@ -1660,11 +1660,9 @@ done:
     return res;
 }
 
-static void common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+static bool common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
     auto * mem = llama_get_memory(ctx);
-    if (!llama_memory_seq_rm(mem, seq_id, p0, p1)) {
-        COM_WRN("failed to remove sequence %d with p0=%d, p1=%d (ignored)\n", seq_id, p0, p1);
-    }
+    return mem != nullptr && llama_memory_seq_rm(mem, seq_id, p0, p1);
 }
 
 static void common_context_seq_cp(llama_context * ctx, llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
@@ -1682,11 +1680,12 @@ void common_memory::init(llama_context * ctx_tgt, llama_context * ctx_dft) {
     this->ctx_dft = ctx_dft;
 }
 
-void common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
-    common_context_seq_rm(ctx_tgt, seq_id, p0, p1);
+bool common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+    bool ok = common_context_seq_rm(ctx_tgt, seq_id, p0, p1);
     if (ctx_dft) {
-        common_context_seq_rm(ctx_dft, seq_id, p0, p1);
+        ok = common_context_seq_rm(ctx_dft, seq_id, p0, p1) && ok;
     }
+    return ok;
 }
 
 void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const {
@@ -1791,27 +1790,22 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.pooling_type      = params.pooling_type;
     cparams.attention_type    = params.attention_type;
     cparams.flash_attn_type   = params.flash_attn_type;
-    // Phase 6 ablation variables for the evictor (one variable at a time).
-    cparams.evictor_nestedkiv_dims      = params.evictor_nestedkiv_dims;
-    cparams.evictor_nestedkiv_pool      = params.evictor_nestedkiv_pool;
+    // Experimental KV evictor / logit gate.
+    cparams.evictor_mode                  = params.evictor_mode;
+    cparams.evictor_nestedkiv_dims        = params.evictor_nestedkiv_dims;
+    cparams.evictor_nestedkiv_pool        = params.evictor_nestedkiv_pool;
     cparams.evictor_nestedkiv_head_fusion = params.evictor_nestedkiv_head_fusion;
-    cparams.evictor_rp_entity_bonus     = params.evictor_rp_entity_bonus;
-    cparams.evictor_user_turn_mult      = params.evictor_user_turn_mult;
-    cparams.evictor_kv_quant            = params.evictor_kv_quant;
-    cparams.evictor_mode                = params.evictor_mode;
-    cparams.evictor_lambda_delta        = params.evictor_lambda_delta;
-    cparams.kv_gate_mode                = params.kv_gate_mode;
-    cparams.kv_gate_thresh              = params.kv_gate_thresh;
-    cparams.kv_gate_span_expand         = params.kv_gate_span_expand;
-    cparams.kv_gate_keep_local          = params.kv_gate_keep_local;
-    cparams.kv_gate_prefill_logits      = params.kv_gate_prefill_logits;
-    cparams.kv_gate_protect_special     = params.kv_gate_protect_special;
-    cparams.kv_gate_fallback            = params.kv_gate_fallback;
-    cparams.kv_gate_adaptive_q          = params.kv_gate_adaptive_q;
-    cparams.evictor_deltas_trace        = params.evictor_deltas_trace;
-    cparams.evictor_deltas_max_ctx      = params.evictor_deltas_max_ctx;
-    cparams.evictor_deltas_h_v          = params.evictor_deltas_h_v;
-    cparams.evictor_deltas_n_layers     = params.evictor_deltas_n_layers;
+    cparams.evictor_rp_entity_bonus       = params.evictor_rp_entity_bonus;
+    cparams.evictor_user_turn_mult        = params.evictor_user_turn_mult;
+    cparams.evictor_lambda_delta          = params.evictor_lambda_delta;
+    cparams.kv_gate_mode                  = params.kv_gate_mode;
+    cparams.kv_gate_thresh                = params.kv_gate_thresh;
+    cparams.kv_gate_span_expand           = params.kv_gate_span_expand;
+    cparams.kv_gate_keep_local            = params.kv_gate_keep_local;
+    cparams.kv_gate_adaptive_q            = params.kv_gate_adaptive_q;
+    cparams.kv_gate_fallback              = params.kv_gate_fallback;
+    cparams.kv_gate_prefill_logits        = params.kv_gate_prefill_logits;
+    cparams.kv_gate_protect_special       = params.kv_gate_protect_special;
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
     cparams.offload_kqv       = !params.no_kv_offload;

@@ -11,10 +11,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
-#ifdef __cplusplus
-#include <string>
-#endif
-
 #ifdef LLAMA_SHARED
 #    if defined(_WIN32) && !defined(__MINGW32__)
 #        ifdef LLAMA_BUILD
@@ -391,30 +387,6 @@ extern "C" {
         enum llama_attention_type    attention_type;    // attention type to use for embeddings
         enum llama_flash_attn_type   flash_attn_type;   // when to enable Flash Attention
 
-#ifdef __cplusplus
-        // Phase 6 ablation variables for the evictor (one variable at a time).
-        std::string evictor_nestedkiv_dims      = "64-255"; // "64-255" | "full-256"
-        std::string evictor_nestedkiv_pool      = "blend";  // "blend" | "p90"
-        std::string evictor_nestedkiv_head_fusion = "max";  // "max" | "weighted"
-        std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
-        std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
-        std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
-        std::string evictor_mode                = "compact"; // "compact" | "drop" | "deltas"
-        float       evictor_lambda_delta        = 0.0f;      // DeltaS rescue boost weight (0 = disabled)
-        std::string kv_gate_mode                = "none";   // "none" | "entropy" | "nll" | "ppl"
-        float       kv_gate_thresh              = 0.0f;     // nats (entropy/nll) or log(ppl)
-        int         kv_gate_span_expand         = 0;        // 0 = strict immediate drop
-        int         kv_gate_keep_local          = 0;        // 0 = pop right after decode
-        bool        kv_gate_prefill_logits      = false;    // gate user text too
-        bool        kv_gate_protect_special     = true;     // protect SINK/CARD/VIS/boundaries
-        std::string kv_gate_fallback            = "keymem-nestedkv"; // random|keymem-nestedkv
-        float       kv_gate_adaptive_q          = 0.0f;     // 0 = fixed threshold
-        float *     evictor_deltas_trace        = nullptr;   // side-channel trace buffer [n_layers * max_ctx * H_v]
-        int         evictor_deltas_max_ctx      = 0;         // max context tokens for trace indexing
-        int         evictor_deltas_h_v          = 0;         // num value heads for trace indexing
-        int         evictor_deltas_n_layers     = 0;         // number of GDN layers for trace indexing
-#endif
-
         // ref: https://github.com/ggml-org/llama.cpp/pull/2054
         float    rope_freq_base;   // RoPE base frequency, 0 = from model
         float    rope_freq_scale;  // RoPE frequency scaling factor, 0 = from model
@@ -474,6 +446,23 @@ extern "C" {
         // once a sequence is that deep. Output is identical to an all-device cache. 0 = all in device memory.
         // Needs flash attention, the same type for K and V, one stream and all offloaded layers on one device.
         uint32_t n_kv_vram_cells;
+
+        // KV evictor configuration (0 = disabled). C-compatible numeric fields.
+        int32_t evictor_mode;                  // 0 = off, 1 = compact, 2 = drop, 3 = deltas, 4 = logitgate
+        int32_t evictor_nestedkiv_dims;        // 0 = 64-255, 1 = full-256
+        int32_t evictor_nestedkiv_pool;        // 0 = blend, 1 = p90
+        int32_t evictor_nestedkiv_head_fusion; // 0 = max, 1 = weighted
+        float   evictor_rp_entity_bonus;
+        float   evictor_user_turn_mult;
+        float   evictor_lambda_delta;          // DeltaS rescue boost weight (0 = disabled)
+        int32_t kv_gate_mode;                  // 0 = none, 1 = entropy, 2 = nll, 3 = ppl
+        float   kv_gate_thresh;
+        int32_t kv_gate_span_expand;
+        int32_t kv_gate_keep_local;
+        float   kv_gate_adaptive_q;
+        int32_t kv_gate_fallback;              // 0 = keymem-nestedkv, 1 = random
+        int32_t kv_gate_prefill_logits;
+        int32_t kv_gate_protect_special;
     };
 
     struct llama_model_tensor_override {

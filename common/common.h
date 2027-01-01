@@ -536,28 +536,22 @@ struct common_params {
     enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
     enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
 
-    // Phase 6 ablation variables for the evictor (one variable at a time).
-    // Values are documented with each CLI flag; defaults are the current config.
-    std::string evictor_nestedkiv_dims      = "64-255"; // "64-255" | "full-256"
-    std::string evictor_nestedkiv_pool      = "blend";  // "blend" | "p90"
-    std::string evictor_nestedkiv_head_fusion = "max";  // "max" | "weighted"
-    std::string evictor_rp_entity_bonus     = "0";      // "0" | "0.10" | "0.20"
-    std::string evictor_user_turn_mult      = "1.0";    // "1.0" | "1.15"
-    std::string evictor_kv_quant            = "q8_0";   // "q8_0" | "q4_0" (informational)
-    std::string evictor_mode                = "compact"; // "compact" | "drop" | "deltas"
-    float       evictor_lambda_delta        = 0.0f;      // DeltaS rescue boost weight (0 = disabled)
-    std::string kv_gate_mode                = "none";   // "none" | "entropy" | "nll" | "ppl"
-    float       kv_gate_thresh              = 0.0f;     // nats (entropy/nll) or log(ppl)
-    int         kv_gate_span_expand         = 0;        // 0 = strict immediate drop
-    int         kv_gate_keep_local          = 0;        // 0 = pop right after decode
-    bool        kv_gate_prefill_logits      = false;    // gate user text too
-    bool        kv_gate_protect_special     = true;     // protect SINK/CARD/VIS/boundaries
-    std::string kv_gate_fallback            = "keymem-nestedkv"; // random|keymem-nestedkv
-    float       kv_gate_adaptive_q          = 0.0f;     // 0 = fixed threshold
-    float *     evictor_deltas_trace        = nullptr;   // side-channel trace buffer [n_layers * max_ctx * H_v]
-    int         evictor_deltas_max_ctx      = 0;         // max context tokens for trace indexing
-    int         evictor_deltas_h_v          = 0;         // num value heads for trace indexing
-    int         evictor_deltas_n_layers     = 0;         // number of GDN layers for trace indexing
+    // Experimental KV evictor / logit gate (0 = off for the mode fields).
+    int32_t     evictor_mode                  = 0;    // 0 off, 1 compact, 2 drop, 3 deltas
+    int32_t     evictor_nestedkiv_dims        = 0;    // 0 = dims 64-255, 1 = full 256
+    int32_t     evictor_nestedkiv_pool        = 0;    // 0 = blend, 1 = p90
+    int32_t     evictor_nestedkiv_head_fusion = 0;    // 0 = max, 1 = weighted
+    float       evictor_rp_entity_bonus       = 0.0f;
+    float       evictor_user_turn_mult        = 1.0f;
+    float       evictor_lambda_delta          = 0.0f;
+    int32_t     kv_gate_mode                  = 0;    // 0 none, 1 entropy, 2 nll, 3 ppl
+    float       kv_gate_thresh                = 0.0f;
+    int32_t     kv_gate_span_expand           = 0;
+    int32_t     kv_gate_keep_local            = 0;
+    float       kv_gate_adaptive_q            = 0.0f;
+    int32_t     kv_gate_fallback              = 0;    // 0 = keymem-nestedkv, 1 = random
+    bool        kv_gate_prefill_logits        = false;
+    bool        kv_gate_protect_special       = true;
 
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;
@@ -1135,7 +1129,7 @@ struct common_memory {
     void init(llama_context * ctx_tgt, llama_context * ctx_dft = nullptr);
 
     // aborts execution on failure
-    void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
+    bool seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
     void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const;
     void seq_cp (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const;
 };
