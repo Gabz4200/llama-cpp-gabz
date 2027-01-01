@@ -962,9 +962,13 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     const int32_t lossy_spec_top_k = gsmpl->params.lossy_spec_top_k;
     const float tau  = gsmpl->params.fly_threshold;
     const float temp   = gsmpl->params.temp;
-    if (lossy && lossy_spec_top_k > 0) {
-        LOG_WRN("%s: --lossy-spec-dec and --lossy-spec-top-k are mutually exclusive; using top-k gate\n", __func__);
-    }
+    auto grammar_accepts = [&](llama_token tok) -> bool {
+        if (!grammar_should_apply(gsmpl)) return true;
+        llama_token_data d = { tok, 1.0f, 0.0f };
+        llama_token_data_array a = { &d, 1, -1, false };
+        llama_sampler_apply(gsmpl->grmr, &a);
+        return a.data[0].logit != -INFINITY;
+    };
 
     // Sample the target sequentially, preserving sampler state (prev) for
     // penalties. For the lossy gate we sample ahead one position to evaluate
@@ -973,22 +977,18 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     for (; i < draft.size(); i++) {
         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
 
-        const auto * cur_p = common_sampler_get_candidates(gsmpl, false);
-
-        // Delta-logP for the (possible) loose accept.
+        float z_top = -std::numeric_limits<float>::infinity();
+        for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+            if (gsmpl->cur[k].logit > z_top) z_top = gsmpl->cur[k].logit;
+        }
         auto find_logit = [&](llama_token tok) -> float {
             for (size_t k = 0; k < gsmpl->cur.size(); k++) {
                 if (gsmpl->cur[k].id == tok) return gsmpl->cur[k].logit;
             }
             return -std::numeric_limits<float>::infinity();
         };
-        float z_top = -std::numeric_limits<float>::infinity();
-        for (size_t k = 0; k < gsmpl->cur.size(); k++) {
-            if (gsmpl->cur[k].logit > z_top) z_top = gsmpl->cur[k].logit;
-        }
 
         bool accept_draft = (draft[i] == id);
-        bool already_committed = false;
 
         // Lossy speculative decoding gates (mutually exclusive):
         //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
@@ -997,29 +997,19 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
         // draft token that is identical to the last committed token, which is
         // what drives the "1. 1. 1." degeneration at k>=3.
         const bool repeat_guard = (lossy_spec_top_k > 0 && !result.empty() && draft[i] == result.back());
-        if (!accept_draft && (lossy || lossy_spec_top_k > 0) && !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard) {
+        if (!accept_draft && (lossy || lossy_spec_top_k > 0) && !llama_vocab_is_eog(vocab, draft[i]) &&
+            !repeat_guard && grammar_accepts(draft[i])) {
             bool gate_ok = false;
             if (lossy_spec_top_k > 0) {
-                // top-k lossy gate: accept the draft token if it ranks among the
-                // target model's top-k most likely tokens at this position.
-                // cur_p is in vocab order (not sorted by logit) on the plain-logits
-                // path, so count how many candidates have a strictly higher logit:
-                // the draft token is in top-k iff fewer than k tokens outrank it.
                 const float draft_logit = find_logit(draft[i]);
                 size_t outrank = 0;
-                for (size_t k = 0; k < cur_p->size; k++) {
-                    if (cur_p->data[k].logit > draft_logit) {
+                for (size_t k = 0; k < gsmpl->cur.size(); k++) {
+                    if (gsmpl->cur[k].logit > draft_logit) {
                         outrank++;
                     }
                 }
-                // Hybrid gate: top-k membership AND a Delta-logP bound, so a
-                // token that is merely in the top-k but far below top-1 (which
-                // causes repetition drift) is rejected.
                 gate_ok = (outrank < (size_t) lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
-                // normalized target entropy over the full candidate logits.
-                // read logits from gsmpl->cur (full vocab, size == n_vocab) rather
-                // than cur_p->data, which is top-k truncated on the plain-logits path.
                 float sum_exp = 0.0f;
                 for (size_t k = 0; k < gsmpl->cur.size(); k++) {
                     sum_exp += std::exp(gsmpl->cur[k].logit - z_top);
@@ -1041,43 +1031,39 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
                 if (!gsmpl->params.use_spec_lookahead_window) {
                     accept_draft = true;
                 } else {
-                    const int W = gsmpl->params.spec_lookahead_window;
-                    // Save sampler state for rollback.
-                    ring_buffer<llama_token> prev_saved = gsmpl->prev;
-                    struct llama_sampler * chain_saved = llama_sampler_clone(gsmpl->chain);
-
-                    // Commit the candidate draft token so future samples use it.
-                    common_sampler_accept(gsmpl, draft[i], true);
-
-                    int mismatches = 0;
-                    int limit = std::min((int)draft.size(), (int)i + 1 + W);
-                    for (int k = (int)i + 1; k < limit; k++) {
-                        const llama_token nid = common_sampler_sample(gsmpl, ctx, idxs[k], grammar_first);
-                        if (nid != draft[k]) {
-                            mismatches++;
-                        }
+                    const int W = std::max(1, gsmpl->params.spec_lookahead_window);
+                    common_sampler * probe = common_sampler_clone(gsmpl);
+                    common_sampler_accept(probe, draft[i], true);
+                    const size_t limit = std::min(draft.size(), i + 1 + (size_t) W);
+                    bool ok = true;
+                    size_t matched = i + 1;
+                    for (size_t k = i + 1; k < limit; k++) {
+                        const llama_token nid = common_sampler_sample(probe, ctx, idxs[k], grammar_first);
+                        if (nid != draft[k]) { ok = false; break; }
+                        common_sampler_accept(probe, draft[k], true);
+                        matched = k + 1;
+                        if (llama_vocab_is_eog(vocab, draft[k])) break;
                     }
-
-                    if (mismatches == 0) {
-                        accept_draft = true;
-                        already_committed = true;
-                        // keep committed state; free the saved clone
-                        llama_sampler_free(chain_saved);
-                    } else {
-                        accept_draft = false;
-                        // rollback sampler state
-                        gsmpl->prev = prev_saved;
-                        llama_sampler_free(gsmpl->chain);
-                        gsmpl->chain = chain_saved;
+                    common_sampler_free(probe);
+                    if (ok) {
+                        common_sampler_accept(gsmpl, draft[i], true);
+                        result.push_back(draft[i]);
+                        for (size_t k = i + 1; k < matched; k++) {
+                            common_sampler_accept(gsmpl, draft[k], true);
+                            result.push_back(draft[k]);
+                        }
+                        i = matched - 1;
+                        if (llama_vocab_is_eog(vocab, draft[i]) && i + 1 < draft.size()) {
+                            break;
+                        }
+                        continue;
                     }
                 }
             }
         }
 
         if (accept_draft) {
-            if (!already_committed) {
-                common_sampler_accept(gsmpl, draft[i], true);
-            }
+            common_sampler_accept(gsmpl, draft[i], true);
             result.push_back(draft[i]);
             if (llama_vocab_is_eog(vocab, draft[i]) && i + 1 < draft.size()) {
                 break;
@@ -1138,8 +1124,15 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
         //   FLy (Delta-logP / entropy): accept if target is uncertain enough.
         //   top-k: accept if draft token is in target's top-k tokens.
         const bool repeat_guard_r = (gsmpl->params.lossy_spec_top_k > 0 && !result.empty() && draft[i] == result.back());
+        bool grammar_ok_r = true;
+        if (grammar_should_apply(gsmpl)) {
+            llama_token_data d = { draft[i], 1.0f, 0.0f };
+            llama_token_data_array a = { &d, 1, -1, false };
+            llama_sampler_apply(gsmpl->grmr, &a);
+            grammar_ok_r = a.data[0].logit != -INFINITY;
+        }
         if (draft[i] != id_tgt && (gsmpl->params.lossy_spec_dec || gsmpl->params.lossy_spec_top_k > 0) &&
-            !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard_r) {
+            !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard_r && grammar_ok_r) {
             bool gate_ok = false;
             if (gsmpl->params.lossy_spec_top_k > 0) {
                 float draft_logit = -std::numeric_limits<float>::infinity();
@@ -1150,7 +1143,6 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
                 for (size_t k = 0; k < gsmpl->cur.size(); k++) {
                     if (gsmpl->cur[k].logit > draft_logit) outrank++;
                 }
-                // Hybrid gate: top-k membership AND a Delta-logP bound.
                 gate_ok = (outrank < (size_t) gsmpl->params.lossy_spec_top_k);
             } else if (gsmpl->params.fly_spec_use_entropy) {
                 float z_top = -std::numeric_limits<float>::infinity();

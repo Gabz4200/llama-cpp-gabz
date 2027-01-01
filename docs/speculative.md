@@ -404,35 +404,38 @@ the draft token may still be accepted if it is close enough to the target's top 
 stopping verification at the first mismatch. This can increase committed tokens per round at the cost of
 occasionally accepting a slightly lower-probability token.
 
-FLy is gated behind `--lossy-spec-dec`. Without it, verification remains exact-match and none of the
-FLy flags below have any effect.
+FLy is gated behind `--lossy-spec-dec` or `--lossy-spec-top-k N`. Without either, verification remains
+exact-match (except the rejection-sampling path) and none of the FLy flags below have any effect.
 
 ```
 --lossy-spec-dec
                                         enable lossy speculative decoding (FLy): relax exact-match
                                         verification using a Delta-logP gate
---fly-threshold                         N
-                                        lossy spec dec Delta-logP threshold tau (default: 0.30)
+--fly-threshold                         FLOAT
+                                        lossy spec dec threshold tau >= 0: max Delta-logP gap
+                                        (or normalized entropy when --fly-spec-use-entropy)
+                                        (default: 0.30)
 --fly-spec-use-entropy
                                         use FLy paper's normalized target-entropy gate instead of
                                         Delta-logP (default: off)
 --use-spec-lookahead-window
                                         enable the deferred lookahead window (W) for lossy spec dec
---spec-look-ahead-window                N
-                                        lookahead window size W for lossy spec dec (default: 6);
-                                        implies --use-spec-lookahead-window
+--spec-lookahead-window N
+                                        lookahead window size W >= 1 for lossy spec dec
+                                        (default: 6); implies --use-spec-lookahead-window
+                                        (--spec-look-ahead-window accepted as alias)
 ```
 
 #### `--lossy-spec-dec` — master switch
 
 When enabled, a draft token that differs from the target's sampled token is still considered for loose
-acceptance, provided it is not an EOG/control token. The mismatch is passed to the FLy gate (Delta-logP
+acceptance, provided it is not an EOG/control token and passes the active grammar (if any). The mismatch is passed to the FLy gate (Delta-logP
 by default, or normalized target-entropy with `--fly-spec-use-entropy`). If the gate passes, the draft
 token is accepted and verification continues; otherwise verification stops and the target's token is used.
 
-#### `--fly-threshold N` — tau / theta
+#### `--fly-threshold FLOAT` — tau / theta
 
-The threshold for the FLy gate. Meaning depends on the gate mode:
+The threshold for the FLy gate, validated as finite and >= 0 by the parser. Meaning depends on the gate mode:
 
 - **Delta-logP mode (default):** a mismatched draft token is accepted if
   `(z_top - z_draft) / temp < tau`, where `z_top` is the target's top-1 logit and `z_draft` is the draft
@@ -451,10 +454,12 @@ Default: off (Delta-logP is used).
 
 #### `--use-spec-lookahead-window` / `--spec-look-ahead-window N` — deferred W-token lookahead
 
-When the FLy gate passes, instead of accepting immediately, the next `W` target tokens are sampled and
-compared against `draft[i+1] ... draft[i+W]`. If all `W` match, the accept is kept. If any mismatch, the
-sampler state is rolled back and the draft token is rejected. This is the FLy paper's deferred lookahead
-window. `--spec-look-ahead-window N` sets `W` (default: 6) and implies `--use-spec-lookahead-window`.
+When a lossy gate passes, instead of accepting immediately, the next available target tokens up to `W`
+are sampled on a cloned probe sampler and compared against `draft[i+1] ...`. If every available token
+matches (or the draft/window ends), the draft token and matched tokens are committed. If any mismatch
+occurs, the real sampler state was never modified and the draft token is rejected. This is the FLy
+paper's deferred lookahead window. `--spec-lookahead-window N` sets `W` (default: 6, must be >= 1) and
+implies `--use-spec-lookahead-window`; `--spec-look-ahead-window` is an alias.
 For short drafts (e.g. DSpark with `n_max = 5`) there is little room to amortize a 6-token window, so it
 may not help and can be left off.
 
@@ -472,14 +477,13 @@ target model's logits, independent of how the draft was generated.
 
 ```
 --lossy-spec-top-k    N
-                                        enable top-k lossy speculative decoding: accept a draft
-                                        token if it is among the target's top-K tokens
-                                        (0 = disabled, mutually exclusive with --lossy-spec-dec)
-                                        (default: 0)
+                                        top-k lossy speculative decoding: accept a draft token
+                                        if it is among the target's top-K tokens
+                                        (0 = disabled, N >= 0, mutually exclusive with
+                                        --lossy-spec-dec) (default: 0)
 ```
 
-If both `--lossy-spec-dec` and `--lossy-spec-top-k` are passed, `--lossy-spec-top-k` wins and a
-warning is printed.
+If both `--lossy-spec-dec` and `--lossy-spec-top-k` are passed, argument parsing fails.
 
 #### `--mla` — Multi-Level Acceleration (PLD-style n-gram lookup on the draft)
 

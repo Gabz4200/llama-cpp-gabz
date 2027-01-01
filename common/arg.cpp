@@ -1795,125 +1795,140 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                        }).set_env("LLAMA_ARG_FLASH_ATTN"));
     // Phase 6 ablation variables for the evictor (one variable at a time).
     add_opt(common_arg(
-        {"--evictor-nestedkiv-dims"}, "MODE",
-        "NestedKV K dims scored per token: '64-255' (dims 64..255) or 'full-256' (all 256; default: '64-255')",
+        {"--evictor-mode"}, "MODE",
+        "eviction mode: none (disabled), compact, drop, deltas (default: none)",
         [](common_params & params, const std::string & value) {
-            if (value != "64-255" && value != "full-256") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-dims: '%s'\n", value.c_str()));
+            int mode = -1;
+            if (value == "none") mode = 0;
+            else if (value == "compact") mode = 1;
+            else if (value == "drop") mode = 2;
+            else if (value == "deltas") mode = 3;
+            else throw std::invalid_argument("expected one of: none, compact, drop, deltas");
+            if (mode != 0 && params.kv_gate_mode != 0) {
+                throw std::invalid_argument("--evictor-mode cannot be combined with --kv-gate-mode");
             }
-            params.evictor_nestedkiv_dims = value;
+            params.evictor_mode = mode;
+        }).set_env("LLAMA_ARG_EVICTOR_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--evictor-nestedkiv-dims"}, "MODE",
+        "NestedKV dims mode: 64-255 (default) or full-256",
+        [](common_params & params, const std::string & value) {
+            if (value == "64-255") params.evictor_nestedkiv_dims = 0;
+            else if (value == "full-256") params.evictor_nestedkiv_dims = 1;
+            else throw std::invalid_argument("expected one of: 64-255, full-256");
         }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_DIMS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-nestedkiv-pool"}, "MODE",
-        "per-chunk pooling: 'blend' (0.5*mean + 0.5*top3_mean) or 'p90' (default: 'blend')",
+        "NestedKV pooling mode: blend (default) or p90",
         [](common_params & params, const std::string & value) {
-            if (value != "blend" && value != "p90") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-pool: '%s'\n", value.c_str()));
-            }
-            params.evictor_nestedkiv_pool = value;
+            if (value == "blend") params.evictor_nestedkiv_pool = 0;
+            else if (value == "p90") params.evictor_nestedkiv_pool = 1;
+            else throw std::invalid_argument("expected one of: blend, p90");
         }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_POOL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--evictor-nestedkiv-head-fusion"}, "MODE",
-        "2 KV heads fusion: 'max' (max(z_h0,z_h1)) or 'weighted' (0.6*max+0.4*min; default: 'max')",
+        "NestedKV head fusion mode: max (default) or weighted",
         [](common_params & params, const std::string & value) {
-            if (value != "max" && value != "weighted") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-nestedkiv-head-fusion: '%s'\n", value.c_str()));
-            }
-            params.evictor_nestedkiv_head_fusion = value;
+            if (value == "max") params.evictor_nestedkiv_head_fusion = 0;
+            else if (value == "weighted") params.evictor_nestedkiv_head_fusion = 1;
+            else throw std::invalid_argument("expected one of: max, weighted");
         }).set_env("LLAMA_ARG_EVICTOR_NESTEDKIV_HEAD_FUSION").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--evictor-rp-entity-bonus"}, "VALUE",
-        "sigma boost for entity-like tokens (digits/proper nouns): '0' (off), '0.10', '0.20' (default: '0')",
+        {"--evictor-rp-entity-bonus"}, "F32",
+        "entity bonus multiplier (default: 0)",
         [](common_params & params, const std::string & value) {
-            if (value != "0" && value != "0.10" && value != "0.20") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-rp-entity-bonus: '%s'\n", value.c_str()));
-            }
-            params.evictor_rp_entity_bonus = value;
+            const float v = std::stof(value);
+            if (!std::isfinite(v) || v < 0.0f) throw std::invalid_argument("expected a finite value >= 0");
+            params.evictor_rp_entity_bonus = v;
         }).set_env("LLAMA_ARG_EVICTOR_RP_ENTITY_BONUS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--evictor-user-turn-mult"}, "VALUE",
-        "user-turn score multiplier: '1.0' or '1.15' (default: '1.0')",
+        {"--evictor-user-turn-mult"}, "F32",
+        "user-turn score multiplier (default: 1.0)",
         [](common_params & params, const std::string & value) {
-            if (value != "1.0" && value != "1.15") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-user-turn-mult: '%s'\n", value.c_str()));
-            }
-            params.evictor_user_turn_mult = value;
+            const float v = std::stof(value);
+            if (!std::isfinite(v) || v <= 0.0f) throw std::invalid_argument("expected a finite value > 0");
+            params.evictor_user_turn_mult = v;
         }).set_env("LLAMA_ARG_EVICTOR_USER_TURN_MULT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--evictor-kv-quant"}, "MODE",
-        "KV quant with active eviction: 'q8_0' or 'q4_0' (informational; set with -ctk/-ctv; default: 'q8_0')",
+        {"--evictor-lambda-delta"}, "F32",
+        "DeltaS rescue boost weight (default: 0, disabled)",
         [](common_params & params, const std::string & value) {
-            if (value != "q8_0" && value != "q4_0") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-kv-quant: '%s'\n", value.c_str()));
-            }
-            params.evictor_kv_quant = value;
-        }).set_env("LLAMA_ARG_EVICTOR_KV_QUANT").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
-    add_opt(common_arg(
-        {"--evictor-mode"}, "MODE",
-        "Eviction mode: 'compact' (default, compact keep-ranges), 'drop' (literally free evicted cells), or 'deltas' (GDN state-drift rescue boost)",
-        [](common_params & params, const std::string & value) {
-            if (value != "compact" && value != "drop" && value != "deltas") {
-                throw std::runtime_error(string_format("error: unknown value for --evictor-mode: '%s'\n", value.c_str()));
-            }
-            params.evictor_mode = value;
-        }).set_env("LLAMA_ARG_EVICTOR_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
-    add_opt(common_arg(
-        {"--evictor-lambda-delta"}, "FLOAT",
-        "DeltaS rescue boost weight for --evictor-mode deltas (0 = disabled, try 0.15-0.50)",
-        [](common_params & params, const std::string & value) {
-            params.evictor_lambda_delta = (float)std::atof(value.c_str());
+            const float v = std::stof(value);
+            if (!std::isfinite(v) || v < 0.0f) throw std::invalid_argument("expected a finite value >= 0");
+            params.evictor_lambda_delta = v;
         }).set_env("LLAMA_ARG_EVICTOR_LAMBDA_DELTA").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--kv-gate-mode"}, "MODE",
-        "Logit-gate eviction mode: 'none' (default), 'entropy', 'nll', or 'ppl'. Mutually exclusive with --evictor-mode deltas/drop.",
+        "logit-gate mode: none (default), entropy, nll, ppl (cannot combine with --evictor-mode)",
         [](common_params & params, const std::string & value) {
-            if (value != "none" && value != "entropy" && value != "nll" && value != "ppl") {
-                throw std::runtime_error(string_format("error: unknown value for --kv-gate-mode: '%s'\n", value.c_str()));
+            int mode = -1;
+            if (value == "none") mode = 0;
+            else if (value == "entropy") mode = 1;
+            else if (value == "nll") mode = 2;
+            else if (value == "ppl") mode = 3;
+            else throw std::invalid_argument("expected one of: none, entropy, nll, ppl");
+            if (mode != 0 && params.evictor_mode != 0) {
+                throw std::invalid_argument("--kv-gate-mode cannot be combined with --evictor-mode");
             }
-            params.kv_gate_mode = value;
+            params.kv_gate_mode = mode;
         }).set_env("LLAMA_ARG_KV_GATE_MODE").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-thresh"}, "FLOAT",
-        "Threshold for --kv-gate-mode (nats for entropy/nll, log(ppl) for ppl)",
+        {"--kv-gate-thresh"}, "F32",
+        "logit-gate threshold in nats (entropy/nll) or log(ppl) (default: 0)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_thresh = (float)std::atof(value.c_str());
+            const float v = std::stof(value);
+            if (!std::isfinite(v)) throw std::invalid_argument("expected a finite value");
+            params.kv_gate_thresh = v;
         }).set_env("LLAMA_ARG_KV_GATE_THRESH").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-span-expand"}, "INT",
-        "Span expansion for subword protection (0 = strict, 2-4 recommended)",
+        {"--kv-gate-span-expand"}, "N",
+        "logit-gate span expansion after a spike (default: 0)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_span_expand = std::stoi(value);
+            const int v = std::stoi(value);
+            if (v < 0) throw std::invalid_argument("expected a value >= 0");
+            params.kv_gate_span_expand = v;
         }).set_env("LLAMA_ARG_KV_GATE_SPAN_EXPAND").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-keep-local"}, "INT",
-        "Delay drop until exiting recent_buf (0 = pop right after decode)",
+        {"--kv-gate-keep-local"}, "N",
+        "logit-gate local cells to keep after decode (default: 0)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_keep_local = std::stoi(value);
+            const int v = std::stoi(value);
+            if (v < 0) throw std::invalid_argument("expected a value >= 0");
+            params.kv_gate_keep_local = v;
         }).set_env("LLAMA_ARG_KV_GATE_KEEP_LOCAL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-prefill-logits"}, "0|1",
-        "Gate user text during prefill (micro-batched logits_all)",
+        {"--kv-gate-prefill-logits"}, "BOOL",
+        "gate user/prefill text too (default: false)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_prefill_logits = (value == "1" || value == "true");
+            if (is_truthy(value)) params.kv_gate_prefill_logits = true;
+            else if (is_falsey(value)) params.kv_gate_prefill_logits = false;
+            else throw std::invalid_argument("expected true or false");
         }).set_env("LLAMA_ARG_KV_GATE_PREFILL_LOGITS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-protect-special"}, "0|1",
-        "Protect SINK/CARD/VIS/boundary tokens from dropping",
+        {"--kv-gate-protect-special"}, "BOOL",
+        "protect sink/card/visual/boundary cells (default: true)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_protect_special = (value == "1" || value == "true");
+            if (is_truthy(value)) params.kv_gate_protect_special = true;
+            else if (is_falsey(value)) params.kv_gate_protect_special = false;
+            else throw std::invalid_argument("expected true or false");
         }).set_env("LLAMA_ARG_KV_GATE_PROTECT_SPECIAL").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--kv-gate-fallback"}, "MODE",
-        "Hard-cap fallback evictor: 'random' or 'keymem-nestedkv'",
+        "logit-gate fallback: keymem-nestedkv (default) or random",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_fallback = value;
+            if (value == "keymem-nestedkv") params.kv_gate_fallback = 0;
+            else if (value == "random") params.kv_gate_fallback = 1;
+            else throw std::invalid_argument("expected one of: keymem-nestedkv, random");
         }).set_env("LLAMA_ARG_KV_GATE_FALLBACK").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
-        {"--kv-gate-adaptive-q"}, "FLOAT",
-        "Adaptive quantile (0 = fixed threshold, 0.5 = keep top 50%)",
+        {"--kv-gate-adaptive-q"}, "F32",
+        "adaptive logit-gate quantile in [0,1) (default: 0, fixed threshold)",
         [](common_params & params, const std::string & value) {
-            params.kv_gate_adaptive_q = (float)std::atof(value.c_str());
+            const float v = std::stof(value);
+            if (!std::isfinite(v) || v < 0.0f || v >= 1.0f) throw std::invalid_argument("expected a finite value in [0, 1)");
+            params.kv_gate_adaptive_q = v;
         }).set_env("LLAMA_ARG_KV_GATE_ADAPTIVE_Q").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
     add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
@@ -2164,23 +2179,33 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--lossy-spec-dec"},
         "enable lossy speculative decoding (FLy): relax exact-match verification using a Delta-logP gate",
         [](common_params & params) {
+            if (params.sampling.lossy_spec_top_k > 0) {
+                throw std::invalid_argument("--lossy-spec-dec cannot be combined with --lossy-spec-top-k");
+            }
             params.sampling.lossy_spec_dec = true;
         }
     ).set_sampling());
 
     add_opt(common_arg(
         {"--lossy-spec-top-k"}, "N",
-        string_format("enable top-k lossy speculative decoding: accept a draft token if it is among the target's top-K tokens (0 = disabled, mutually exclusive with --lossy-spec-dec) (default: %d)", params.sampling.lossy_spec_top_k),
+        string_format("top-k lossy speculative decoding: accept a draft token if it is among the target's top-K tokens (0 = disabled, mutually exclusive with --lossy-spec-dec) (default: %d)", params.sampling.lossy_spec_top_k),
         [](common_params & params, const std::string & value) {
-            params.sampling.lossy_spec_top_k = std::stoi(value);
+            const int v = std::stoi(value);
+            if (v < 0) throw std::invalid_argument("expected a value >= 0");
+            if (v > 0 && params.sampling.lossy_spec_dec) {
+                throw std::invalid_argument("--lossy-spec-top-k cannot be combined with --lossy-spec-dec");
+            }
+            params.sampling.lossy_spec_top_k = v;
         }
     ).set_sampling());
 
     add_opt(common_arg(
-        {"--fly-threshold"}, "N",
-        string_format("lossy spec dec Delta-logP threshold tau (default: %.2f)", (double)params.sampling.fly_threshold),
+        {"--fly-threshold"}, "FLOAT",
+        string_format("lossy spec dec threshold tau: max Delta-logP (or normalized entropy) (default: %.2f)", (double)params.sampling.fly_threshold),
         [](common_params & params, const std::string & value) {
-            params.sampling.fly_threshold = std::stof(value);
+            const float v = std::stof(value);
+            if (!std::isfinite(v) || v < 0.0f) throw std::invalid_argument("expected a finite value >= 0");
+            params.sampling.fly_threshold = v;
         }
     ).set_sampling());
 
@@ -2201,10 +2226,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
 
     add_opt(common_arg(
-        {"--spec-look-ahead-window"}, "N",
-        string_format("lookahead window size W for lossy spec dec (default: %d); implies --use-spec-lookahead-window", params.sampling.spec_lookahead_window),
+        {"--spec-lookahead-window", "--spec-look-ahead-window"}, "N",
+        string_format("lookahead window size W for lossy spec dec, >= 1 (default: %d); implies --use-spec-lookahead-window", params.sampling.spec_lookahead_window),
         [](common_params & params, const std::string & value) {
-            params.sampling.spec_lookahead_window = std::stoi(value);
+            const int v = std::stoi(value);
+            if (v < 1) throw std::invalid_argument("expected a value >= 1");
+            params.sampling.spec_lookahead_window = v;
             params.sampling.use_spec_lookahead_window = true;
         }
     ).set_sampling());
