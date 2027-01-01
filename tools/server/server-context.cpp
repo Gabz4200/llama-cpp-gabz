@@ -3762,7 +3762,8 @@ private:
                 SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
 
                 if (!slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard)) {
-                    SLT_WRN(slot, "context shift seq_rm failed [%d, %d)\n", n_keep, n_keep + n_discard);
+                    SLT_ERR(slot, "context shift seq_rm failed [%d, %d)\n", n_keep, n_keep + n_discard);
+                    return;
                 }
                 slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.pos_next(), -n_discard);
 
