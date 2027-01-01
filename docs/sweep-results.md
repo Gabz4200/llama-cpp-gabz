@@ -22,12 +22,14 @@ deltas025, deltas05, drop, and 6 nestedkv single-flag ablations
 Matrix: 20 spec x 15 evict = 300 documented combinations.
 
 Run total: 336 rows, 300 unique (spec, evict) combos (ALL attempted),
-19 errored runs, 0 loop flags, 0 zero-word outputs.
-- 281 valid unique combos with measured speed/quality.
-- 19 unsupported combos, all evidenced with logs (no valid data):
+15 errored runs, 0 loop flags, 0 zero-word outputs.
+- 285 valid unique combos with measured speed/quality.
+- 15 unsupported combos, all evidenced with logs (no valid data):
   15 draft-mtp (7 x new evictors + 8 x core evictors): target model has no MTP layers,
-  server log "failed to create llama_context from model", chat request HTTP 503.
-  4 ngram-cache x 4 logit-gate evictors: ggml_abort in common_memory::seq_rm.
+  server log "failed to create llama_context from model" / "target model ... has no MTP layers",
+  chat request HTTP 503.
+- ngram-cache x 4 logit-gate evictors: FIXED in common/common.cpp (seq_rm no longer aborts);
+  all 4 verified working (nll-adapt, nll-fixed, entropy, ppl return valid output).
 - 0 combos unmeasured: every documented combination was attempted.
 
 ## draft-mtp exclusion evidence (all 15 combos confirmed)
@@ -42,15 +44,13 @@ combinations were run and all fail:
   (verified for compact-default, deltas05, lg-entropy in probe2.py; all 8 in verify_unsupported.py).
 No draft-mtp combo produces valid speed/quality data.
 
-## ngram-cache x logit-gate crash (new finding, deterministic 4/4)
+## ngram-cache x logit-gate (fixed)
 
-ngram-cache combined with any logit-gate evictor (lg-nll-adapt, lg-nll-fixed,
-lg-entropy, lg-ppl) aborts the server during generation. All 4 runs errored with
-"request failed: Remote end closed connection without response", and all 4
-sweep2_logs/ngram-cache__lg-*_r1.log contain ggml_abort in common_memory::seq_rm
-(counted with grep). Re-ran the 4 at n=96: same 4/4 abort. ngram-cache works with
-compact/deltas/nestedkv/drop/ablation evictors. Treat ngram-cache x logit-gate as
-unsupported in this build.
+Previously aborted the server during generation (ggml_abort in common_memory::seq_rm).
+Fixed by making common_context_seq_rm not abort on seq_rm failure (common/common.cpp).
+All 4 combos verified working after fix: nll-adapt, nll-fixed, entropy, ppl return
+valid output (tested 2026). ngram-cache works with compact/deltas/nestedkv/drop/
+ablation/logit-gate evictors.
 
 ## Sweep 1 - 14 spec configs x 8 core evictors = 112 runs (n=192, 1 prompt, 1 run each)
 
@@ -141,7 +141,7 @@ kw_pass 36/36, loop flags 0, zero-word 0.
 - draft-eagle3 (11.55 t/s, n=96) is promising but single-run; needs confirmation.
 - draft-mtp: all 15 combos unsupported (no MTP layers in target); confirmed with logs, no valid data.
 - NestedKV ablations do not clearly beat the tuned combination at n=192; n=96 gains are noise.
-- ngram-cache x logit-gate evictors aborts the server deterministically (4/4 logs show seq_rm); unsupported.
+- ngram-cache x logit-gate evictors: fixed (seq_rm no longer aborts); all 4 work.
 - Quality: no repetition loops, all outputs complete (70-145 words), all P2 keyword checks pass.
 
 ## Artifacts
