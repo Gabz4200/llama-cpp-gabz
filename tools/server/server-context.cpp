@@ -4317,7 +4317,7 @@ private:
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
                     if (!slot.mem.seq_rm(slot.id, p0, -1)) {
-                        SLT_WRN(slot, "truncate seq_rm failed [%d, end)\n", (int) p0);
+                        SLT_ERR(slot, "truncate seq_rm failed [%d, end)\n", (int) p0);
                     }
 
                     // shared prompt prefix: once it is processed, the children continue from it with their own prompt
