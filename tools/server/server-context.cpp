@@ -4122,17 +4122,18 @@ private:
                                             const int64_t kv_shift = (int64_t) head_p - (int64_t) head_c;
 
                                             if (!slot.mem.seq_rm (slot.id, head_p, head_c)) {
-                                                SLT_WRN(slot, "cache reuse seq_rm failed [%zu, %zu)\n", (size_t) head_p, (size_t) head_c);
-                                            }
-                                            slot.mem.seq_add(slot.id, head_c, head_c + n_match, kv_shift);
+                                                SLT_ERR(slot, "cache reuse seq_rm failed [%zu, %zu)\n", (size_t) head_p, (size_t) head_c);
+                                            } else {
+                                                slot.mem.seq_add(slot.id, head_c, head_c + n_match, kv_shift);
 
-                                            for (size_t i = 0; i < n_match; i++) {
-                                                slot.prompt.tokens.set_token(head_p + i, slot.prompt.tokens[head_c + i]);
-                                                n_past++;
-                                            }
+                                                for (size_t i = 0; i < n_match; i++) {
+                                                    slot.prompt.tokens.set_token(head_p + i, slot.prompt.tokens[head_c + i]);
+                                                    n_past++;
+                                                }
 
-                                            head_c += n_match;
-                                            head_p += n_match;
+                                                head_c += n_match;
+                                                head_p += n_match;
+                                            }
                                         } else {
                                             head_c += 1;
                                         }
