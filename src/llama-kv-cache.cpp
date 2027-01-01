@@ -1405,6 +1405,12 @@ uint32_t llama_kv_cache::get_n_stream() const {
     return n_stream;
 }
 
+void llama_kv_cache::reset_stream_heads(uint32_t head) {
+    for (auto & h : v_heads) {
+        h = head;
+    }
+}
+
 bool llama_kv_cache::get_has_shift() const {
     bool result = false;
 

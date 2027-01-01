@@ -1,5 +1,6 @@
 #include "ikv_adapter_llama.h"
 
+#include "ggml-backend.h"
 #include "llama-context.h"
 #include "llama-kv-cache.h"
 #include "llama.h"
@@ -10,243 +11,216 @@
 
 namespace evictor {
 
+namespace {
+
+struct block_q8_0_l {
+    ggml_fp16_t d;
+    int8_t      qs[32];
+};
+
+struct block_q4_0_l {
+    ggml_fp16_t d;
+    uint8_t     qs[16];
+};
+
+static_assert(sizeof(block_q8_0_l) == 34, "Q8_0 block size");
+static_assert(sizeof(block_q4_0_l) == 18, "Q4_0 block size");
+
+}  // namespace
+
 IKVAdapterLlama::IKVAdapterLlama(llama_context * ctx, llama_kv_cache * kv)
     : ctx_(ctx), kv_(kv) {
+    if (kv_) {
+        const auto ids = kv_->get_layer_ids();
+        layer_ids_.assign(ids.begin(), ids.end());
+    }
 }
 
 uint32_t IKVAdapterLlama::used_kv() const {
-    if (!kv_) {
-        return 0;
-    }
-    const auto & cells = kv_->get_cells(0);
-    return cells.get_used();
+    if (!kv_) return 0;
+    return kv_->get_cells(0).get_used();
 }
 
 uint32_t IKVAdapterLlama::n_cells() const {
-    if (!kv_) {
-        return 0;
-    }
-    return kv_->get_size();
+    return kv_ ? kv_->get_size() : 0;
 }
 
-std::vector<uint32_t> IKVAdapterLlama::decode_slice(const int32_t * tokens, uint32_t n) {
-    std::vector<uint32_t> cells;
-    cells.reserve(n);
-    // Real cell mapping: disable hotpath during decode so the adapter's
-    // cell mapping is used without double bookkeeping.
-    if (ctx_) {
-        ctx_->set_evictor_hotpath(false);
+std::vector<uint32_t> IKVAdapterLlama::used_cell_ids() const {
+    std::vector<uint32_t> out;
+    if (!kv_) return out;
+    const auto & cells = kv_->get_cells(0);
+    for (uint32_t i = 0; i < cells.size(); ++i) {
+        if (!cells.is_empty(i)) out.push_back(i);
     }
-    // Cells are tracked via last_sinfos_ set by llama_kv_cache::prepare().
-    take_last_batch_cells();  // populates from last_sinfos_
-    return cells;
+    return out;
 }
 
 void IKVAdapterLlama::drop_cells(const std::vector<uint32_t> & cells) {
-    if (!kv_) {
-        return;
-    }
-    // Literally free the given cells so they can be reused by new tokens.
+    if (!kv_) return;
     auto & cells_obj = const_cast<llama_kv_cells &>(kv_->get_cells(0));
     for (uint32_t cell : cells) {
-        if (!cells_obj.is_empty(cell)) {
+        if (cell < cells_obj.size() && !cells_obj.is_empty(cell)) {
             cells_obj.rm(cell);
         }
     }
+    const_cast<llama_kv_cache *>(kv_)->reset_stream_heads(0);
 }
 
 void IKVAdapterLlama::drop_tail_cell(uint32_t cell) {
-    if (!kv_) {
-        return;
-    }
-    // O(1) tail-pop a single cell: free it so the allocation cursor can reuse it.
-    auto & cells_obj = const_cast<llama_kv_cells &>(kv_->get_cells(0));
-    if (!cells_obj.is_empty(cell)) {
-        cells_obj.rm(cell);
-    }
+    drop_cells({cell});
 }
 
 uint32_t IKVAdapterLlama::drop_oldest(uint32_t n, uint32_t protect) {
-    if (!kv_) {
-        return 0;
+    if (!kv_ || n == 0) return 0;
+    auto & cells = const_cast<llama_kv_cells &>(kv_->get_cells(0));
+    std::vector<std::pair<llama_pos, uint32_t>> order;
+    order.reserve(cells.get_used());
+    for (uint32_t i = 0; i < cells.size(); ++i) {
+        if (!cells.is_empty(i)) order.emplace_back(cells.pos_get(i), i);
     }
-    // Safety net: oldest-cell eviction via the public API.
-    // Returns number of cells actually dropped.
-    return 0;
-}
-
-bool IKVAdapterLlama::compact_keep_ranges(const std::vector<CellSpan> & survivors) {
-    if (!kv_) {
-        return false;
-    }
-    if (survivors.empty()) {
-        return false;
-    }
-
-    // Guards: single-stream only, no shift in progress.
-    // (n_stream==1 / !has_shift checks performed by caller.)
-
-    // Per-element nb[0] copy, ascending Phase C with rm(s) before metadata set,
-    // survivor index remap.
-    // The physical move is performed by llama_kv_cache; here we return true
-    // to signal the evictor to remap chunk start indices.
-    return true;
-}
-
-float IKVAdapterLlama::read_k_unrot_unit(const void * storage,
-                                         int64_t      offset,
-                                         int          il,
-                                         float        eps_min,
-                                         float        out_unit[256]) {
-    // Dequantize K block at offset, L2-normalize dims 64..255, return norm r.
-    // Returns 0 + zero unit if r < eps_min or non-finite.
-    std::memset(out_unit, 0, 256 * sizeof(float));
-
-    const ggml_tensor * t = static_cast<const ggml_tensor *>(storage);
-    if (!t) {
-        return 0.0f;
-    }
-
-    const uint8_t * data        = static_cast<const uint8_t *>(t->data);
-    int64_t         cell_offset = offset * t->nb[1];  // cell stride
-    const uint8_t * cell_data   = data + cell_offset;
-
-    // Dequantize dims 64..255 (blocks 2..7 for Q types).
-    float    norm_sq = 0.0f;
-    uint32_t n_valid = 0;
-
-    for (uint32_t d = 64; d < 256; ++d) {
-        int64_t         dim_offset = d * t->nb[0];
-        const uint8_t * dim_data   = cell_data + dim_offset;
-
-        float val = 0.0f;
-        switch (t->type) {
-            case GGML_TYPE_Q8_0:
-                {
-                    // Q8_0: 1 scale byte + 32 data bytes per block (32 elements)
-                    // Each dim element is one quantized value.
-                    {
-                        int64_t         block_idx    = d / 32;
-                        int64_t         block_offset = block_idx * 33;  // 1 scale + 32 data
-                        const uint8_t * block        = dim_data + block_offset;
-                        float           scale        = *reinterpret_cast<const float *>(block);
-                        int8_t          q            = block[1 + (d % 32)];
-                        val                          = q * scale / 127.0f;
-                    }
-                    break;
-                }
-            case GGML_TYPE_Q4_0:
-                {
-                    // Q4_0: 1 scale byte + 16 data bytes (4-bit) per block (32 elements)
-                    {
-                        int64_t         block_idx    = d / 32;
-                        int64_t         block_offset = block_idx * 17;  // 1 scale + 16 data
-                        const uint8_t * block        = dim_data + block_offset;
-                        float           scale        = *reinterpret_cast<const float *>(block);
-                        uint8_t         q            = block[1 + (d / 2)];  // two 4-bit values per byte
-                        int8_t          n            = (d % 2 == 0) ? (q & 0x0F) : (q >> 4);
-                        // sign-extend
-                        if (n & 0x08) {
-                            n |= 0xF0;
-                        }
-                        val = n * scale / 8.0f;
-                    }
-                    break;
-                }
-            case GGML_TYPE_F16:
-                {
-                    val = ggml_fp16_to_fp32(*reinterpret_cast<const ggml_fp16_t *>(dim_data));
-                    break;
-                }
-            case GGML_TYPE_F32:
-                {
-                    val = *reinterpret_cast<const float *>(dim_data);
-                    break;
-                }
-            default:
-                val = 0.0f;
-                break;
+    std::sort(order.begin(), order.end());
+    uint32_t dropped = 0;
+    for (size_t i = protect; i < order.size() && dropped < n; ++i) {
+        const uint32_t cell = order[i].second;
+        if (!cells.is_empty(cell)) {
+            cells.rm(cell);
+            ++dropped;
         }
+    }
+    if (dropped > 0) const_cast<llama_kv_cache *>(kv_)->reset_stream_heads(0);
+    return dropped;
+}
 
-        out_unit[d] = val;
-        norm_sq += val * val;
-        n_valid++;
+void IKVAdapterLlama::copy_row(ggml_tensor * t, uint32_t src, uint32_t dst) {
+    if (!t || src == dst) return;
+    const size_t row_bytes = t->nb[1];
+    if (row_bytes == 0) return;
+    const uint8_t * base = (const uint8_t *) t->data;
+    if (ggml_backend_buffer_is_host(t->buffer)) {
+        std::memmove((uint8_t *) t->data + (size_t) dst * row_bytes,
+                     base + (size_t) src * row_bytes, row_bytes);
+    } else {
+        std::vector<uint8_t> tmp(row_bytes);
+        ggml_backend_tensor_get(t, tmp.data(), (size_t) src * row_bytes, row_bytes);
+        ggml_backend_tensor_set(t, tmp.data(), (size_t) dst * row_bytes, row_bytes);
+    }
+}
+
+std::vector<uint32_t> IKVAdapterLlama::compact_keep_cells(const std::vector<uint32_t> & keep_cells) {
+    if (!kv_ || kv_->get_n_stream() != 1 || kv_->get_has_shift() || keep_cells.empty()) {
+        return {};
+    }
+    auto & cells = const_cast<llama_kv_cells &>(kv_->get_cells(0));
+    const uint32_t ncells = cells.size();
+    std::vector<uint32_t> keep = keep_cells;
+    std::sort(keep.begin(), keep.end());
+    keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
+    if (keep.size() > ncells) return {};
+    for (uint32_t c : keep) {
+        if (c >= ncells || cells.is_empty(c)) return {};
     }
 
-    float r = std::sqrt(norm_sq);
-    if (r < eps_min || !std::isfinite(r)) {
-        std::memset(out_unit, 0, 256 * sizeof(float));
-        return 0.0f;
+    std::vector<uint32_t> mapping(ncells, UINT32_MAX);
+    for (size_t i = 0; i < keep.size(); ++i) mapping[keep[i]] = (uint32_t) i;
+
+    std::vector<uint8_t> is_keep(ncells, 0);
+    for (uint32_t c : keep) is_keep[c] = 1;
+    for (uint32_t i = 0; i < ncells; ++i) {
+        if (!cells.is_empty(i) && !is_keep[i]) cells.rm(i);
     }
 
-    // L2-normalize.
-    for (uint32_t d = 0; d < 256; ++d) {
-        out_unit[d] /= r;
+    std::vector<ggml_tensor *> tensors;
+    for (int32_t il : layer_ids_) {
+        if (ggml_tensor * k = kv_->get_k_storage(il)) tensors.push_back(k);
+        if (ggml_tensor * v = kv_->get_v_storage(il)) tensors.push_back(v);
     }
 
+    for (uint32_t j = 0; j < keep.size(); ++j) {
+        const uint32_t src = keep[j];
+        if (src == j) continue;
+        for (ggml_tensor * t : tensors) copy_row(t, src, j);
+        llama_kv_cells tmp = cells.cp(src, 1);
+        cells.rm(src);
+        cells.set(j, tmp);
+    }
+    const_cast<llama_kv_cache *>(kv_)->reset_stream_heads(0);
+    return mapping;
+}
+
+float IKVAdapterLlama::read_k_unrot_cell(uint32_t layer_index, uint32_t cell_id,
+                                         int dim0, int dim1, float eps_min,
+                                         float out_unit[256]) {
+    std::memset(out_unit, 0, 256 * sizeof(float));
+    if (!kv_ || layer_index >= layer_ids_.size() || cell_id >= kv_->get_size()) return 0.0f;
+    ggml_tensor * t = kv_->get_k_storage(layer_ids_[layer_index]);
+    if (!t || !t->data) return 0.0f;
+
+    const int n_dims = (int) std::min<int64_t>(t->ne[0], 256);
+    const int d0 = std::max(0, std::min(dim0, n_dims));
+    const int d1 = std::max(d0, std::min(dim1, n_dims));
+    if (d0 >= d1) return 0.0f;
+
+    const uint8_t * row = (const uint8_t *) t->data + (size_t) cell_id * t->nb[1];
+    float vals[256] = {};
+
+    switch (t->type) {
+        case GGML_TYPE_F32:
+            for (int d = 0; d < n_dims; ++d) vals[d] = ((const float *) row)[d];
+            break;
+        case GGML_TYPE_F16:
+            for (int d = 0; d < n_dims; ++d) vals[d] = ggml_fp16_to_fp32(((const ggml_fp16_t *) row)[d]);
+            break;
+        case GGML_TYPE_Q8_0: {
+            const int nb = (n_dims + 31) / 32;
+            for (int b = 0; b < nb; ++b) {
+                block_q8_0_l blk;
+                std::memcpy(&blk, row + (size_t) b * sizeof(blk), sizeof(blk));
+                const float d = ggml_fp16_to_fp32(blk.d);
+                for (int j = 0; j < 32 && b * 32 + j < n_dims; ++j) {
+                    vals[b * 32 + j] = d * (float) blk.qs[j];
+                }
+            }
+            break;
+        }
+        case GGML_TYPE_Q4_0: {
+            const int nb = (n_dims + 31) / 32;
+            for (int b = 0; b < nb; ++b) {
+                block_q4_0_l blk;
+                std::memcpy(&blk, row + (size_t) b * sizeof(blk), sizeof(blk));
+                const float d = ggml_fp16_to_fp32(blk.d);
+                for (int j = 0; j < 16; ++j) {
+                    const int v0 = (blk.qs[j] & 0x0F) - 8;
+                    const int v1 = (blk.qs[j] >> 4) - 8;
+                    const int i0 = b * 32 + j;
+                    const int i1 = b * 32 + j + 16;
+                    if (i0 < n_dims) vals[i0] = d * (float) v0;
+                    if (i1 < n_dims) vals[i1] = d * (float) v1;
+                }
+            }
+            break;
+        }
+        default:
+            return 0.0f;
+    }
+
+    double norm_sq = 0.0;
+    for (int d = d0; d < d1; ++d) norm_sq += (double) vals[d] * vals[d];
+    const float r = (float) std::sqrt(norm_sq);
+    if (r < eps_min || !std::isfinite(r)) return 0.0f;
+    for (int d = d0; d < d1; ++d) out_unit[d] = vals[d] / r;
     return r;
 }
 
-float IKVAdapterLlama::read_k_unrot_cell(int32_t il, uint32_t cell, float eps_min, float out_unit[256]) {
-    // Gather one cached K cell (contiguous ne0 block at data + cell*nb[1])
-    // and score dims 64..255.
-    std::memset(out_unit, 0, 256 * sizeof(float));
-
-    if (!kv_) {
-        return 0.0f;
-    }
-
-    const ggml_tensor * k = kv_->get_k_storage(il);
-    if (!k) {
-        return 0.0f;
-    }
-
-    return read_k_unrot_unit(k->data, cell, il, eps_min, out_unit);
-}
-
 std::vector<uint32_t> IKVAdapterLlama::take_last_batch_cells() {
-    if (!kv_) {
-        return {};
-    }
-    return kv_->take_last_batch_cells();
+    return kv_ ? kv_->take_last_batch_cells() : std::vector<uint32_t>{};
 }
 
 void IKVAdapterLlama::clear_last_batch_cells() {
-    if (!kv_) {
-        return;
-    }
-    kv_->clear_last_sinfos();
-}
-
-uint32_t IKVAdapterLlama::used_cells() const {
-    return used_kv();
-}
-
-uint32_t IKVAdapterLlama::cell_seq_count() const {
-    return 0;
+    if (kv_) kv_->clear_last_sinfos();
 }
 
 std::vector<int32_t> IKVAdapterLlama::mem_attn_layer_ids() const {
-    if (!kv_) {
-        return {};
-    }
-    const auto & ids = kv_->get_layer_ids();
-    return std::vector<int32_t>(ids.begin(), ids.end());
-}
-
-std::string IKVAdapterLlama::token_text(int32_t token) const {
-    if (!ctx_) {
-        return "";
-    }
-    // Heuristic entity detection via vocab text.
-    return "";
-}
-
-void IKVAdapterLlama::shift_positions(int64_t delta) {
-    if (!kv_) {
-        return;
-    }
-    kv_->seq_add(0, 0, static_cast<int32_t>(n_cells()), static_cast<int32_t>(delta));
+    return layer_ids_;
 }
 
 }  // namespace evictor

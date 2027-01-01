@@ -1,197 +1,134 @@
 #include "evictor.h"
 
 #include <algorithm>
-#include <cmath>
+#include <limits>
 #include <numeric>
+#include <random>
 
 namespace evictor {
 
-// ---------- KeyMemBuckets ----------
-
-bool KeyMemBuckets::lend(uint32_t &, uint32_t, uint32_t &, uint32_t) {
-    return false;  // no-op: lending tracked but not auto-applied
-}
-
-// ---------- Evictor ----------
-
 Evictor::Evictor(const EvictorConfig & cfg, IKVAdapter & adapter) : adapter_(adapter), cfg(cfg) {
     if (cfg.mode == EvictorConfig::Mode::deltas && cfg.deltas_n_layers > 0 && cfg.deltas_h_v > 0 && cfg.deltas_max_ctx > 0) {
-        deltas_tok_.resize(static_cast<size_t>(cfg.deltas_max_ctx), 0.0f);
-        deltas_stats_.resize(static_cast<size_t>(cfg.deltas_n_layers) * static_cast<size_t>(cfg.deltas_h_v));
+        deltas_tok_.assign((size_t) cfg.deltas_max_ctx, 0.0f);
+        deltas_stats_.resize((size_t) cfg.deltas_n_layers * (size_t) cfg.deltas_h_v);
     }
+    kv_gate_saved_.assign(adapter_.n_cells(), 0.0f);
+    kv_gate_valid_.assign(adapter_.n_cells(), 0);
 }
 
 Evictor::~Evictor() = default;
 
 void Evictor::record_batch(const std::vector<uint32_t> & cells, const std::vector<int32_t> * tokens) {
-    if (cells.empty()) {
-        return;
-    }
+    (void) tokens;
+    if (cells.empty()) return;
 
-    semantic_split(cells);
-    logical_tokens_ += static_cast<uint32_t>(cells.size());
+    if (cfg.mode != EvictorConfig::Mode::logitgate) {
+        const uint32_t max_chunk = std::max<uint32_t>(1, cfg.max_chunk_tok);
+        size_t i = 0;
+        while (i < cells.size()) {
+            const size_t take = std::min<size_t>(max_chunk, cells.size() - i);
+            Chunk c;
+            c.cells.assign(cells.begin() + (ptrdiff_t) i, cells.begin() + (ptrdiff_t) (i + take));
+            c.tok_start = logical_tokens_;
+            chunks_.push_back(std::move(c));
+            logical_tokens_ += (uint32_t) take;
+            i += take;
+        }
+        hist_tokens_ += (uint32_t) cells.size();
+    } else {
+        logical_tokens_ += (uint32_t) cells.size();
+        hist_tokens_ = adapter_.used_kv();
+    }
+    if (kv_gate_saved_.size() < adapter_.n_cells()) kv_gate_saved_.resize(adapter_.n_cells(), 0.0f);
+    if (kv_gate_valid_.size() < adapter_.n_cells()) kv_gate_valid_.resize(adapter_.n_cells(), 0);
 }
 
-void Evictor::deltas_update_tokens(uint32_t n_new_tokens, uint32_t tok_start, Modality mod) {
-    if (!deltas_enabled() || cfg.deltas_trace == nullptr || n_new_tokens == 0) {
-        return;
-    }
-
+void Evictor::deltas_update_tokens(uint32_t n_new_tokens, uint32_t tok_start) {
+    if (!deltas_enabled() || cfg.deltas_trace == nullptr || n_new_tokens == 0) return;
     const int n_layers = cfg.deltas_n_layers;
     const int h_v      = cfg.deltas_h_v;
     const int max_ctx  = cfg.deltas_max_ctx;
+    if (n_layers <= 0 || h_v <= 0 || max_ctx <= 0) return;
+    if (deltas_stats_.size() != (size_t) n_layers * (size_t) h_v) {
+        deltas_stats_.resize((size_t) n_layers * (size_t) h_v);
+    }
+    if (deltas_tok_.size() != (size_t) max_ctx) deltas_tok_.assign((size_t) max_ctx, 0.0f);
 
-    // Process each new token: read raw DeltaS per (layer, head), update Welford
-    // stats (score against pre-token baseline), then store z-scored pooled value.
     for (uint32_t t = 0; t < n_new_tokens; ++t) {
         const uint32_t abs_tok = tok_start + t;
         if (abs_tok >= (uint32_t) max_ctx) continue;
 
-        float * tok_raw = cfg.deltas_trace + (size_t) abs_tok * (size_t) h_v;  // [h_v] for layer 0
-        // Note: trace is [n_layers * max_ctx * H_v]; for a single token we need all layers.
-        // We process per-layer below.
-
         float z_sum = 0.0f;
         float z_w   = 0.0f;
-
         for (int l = 0; l < n_layers; ++l) {
-            const float * layer_raw = cfg.deltas_trace + (size_t) l * (size_t) max_ctx * (size_t) h_v +
-                                      (size_t) abs_tok * (size_t) h_v;
-
+            const float * layer_raw = cfg.deltas_trace +
+                (size_t) l * (size_t) max_ctx * (size_t) h_v +
+                (size_t) abs_tok * (size_t) h_v;
             for (int h = 0; h < h_v; ++h) {
                 const size_t idx = (size_t) l * (size_t) h_v + (size_t) h;
-                const double x   = double(layer_raw[h]);
                 WelfordStat & st = deltas_stats_[idx];
-                const float z = st.z_score(x);   // score vs pre-token baseline
-                st.update(x, 1.0);               // alpha_ema not tracked without forget_slot
+                const double x = (double) layer_raw[h];
+                if (!std::isfinite(x)) continue;
+                const float z = st.z_score(x);
+                st.update(x, 1.0);
                 z_sum += z;
                 z_w   += 1.0f;
             }
         }
-
-        const float z_pooled = (z_w > 0.0f) ? z_sum / z_w : 0.0f;
-        // Store clamped pooled z for this token (used later by chunk_score).
-        if (abs_tok < deltas_tok_.size()) {
-            deltas_tok_[abs_tok] = std::clamp(z_pooled, 0.0f, 3.0f);  // positive-only rescue
-        }
-    }
-    deltas_tok_count_ += n_new_tokens;
-}
-
-void Evictor::semantic_split(const std::vector<uint32_t> & cells) {
-    uint32_t i = 0;
-    while (i < cells.size()) {
-        uint32_t take = std::min<uint32_t>(MAX_CHUNK_TOK, static_cast<uint32_t>(cells.size()) - i);
-        Chunk    c;
-        c.start       = cells[i];
-        c.n           = take;
-        c.token_count = take;
-        c.modality    = Modality::TEXT;
-        c.role        = Role::USER;
-        c.stats_valid = false;
-        t0_.push_back(std::move(c));
-        i += take;
+        const float z_pooled = z_w > 0.0f ? z_sum / z_w : 0.0f;
+        deltas_tok_[abs_tok] = std::clamp(z_pooled, 0.0f, 3.0f);
     }
 }
 
-void Evictor::ensure_stats(Chunk & c, uint32_t cell) {
-    if (c.stats_valid) {
-        return;
-    }
+void Evictor::ensure_stats(Chunk & c) {
+    if (c.stats_valid) return;
 
-    // Stage A: per-token stat accumulation across all mem_attn layers.
-    // Read K stats from each mem_attn layer, accumulate per-dim sums.
-    const auto & layer_ids = adapter_.mem_attn_layer_ids();
-    uint32_t     n_layers  = static_cast<uint32_t>(layer_ids.size());
-    if (n_layers == 0) {
-        // Single-layer fallback (legacy path).
-        float unit[256] = {};
-        float r         = adapter_.read_k_unrot_cell(0, cell, cfg.eps_min, unit);
-        if (r > cfg.eps_min) {
-            for (uint32_t d = 0; d < 256; ++d) {
-                c.sum_k0[d] += unit[d];
-            }
-            c.r_max0      = std::max(c.r_max0, r);
-            c.stats_valid = true;
-        }
-        return;
-    }
+    const int n_layers = (int) adapter_.mem_attn_layer_ids().size();
+    const int dim0 = cfg.nestedkiv_dims == EvictorConfig::DimsMode::full_256 ? 0 : 64;
+    const int dim1 = 256;
+    double sum_r = 0.0;
+    uint32_t count = 0;
+    float max_r = 0.0f;
 
-    // Multi-layer accumulation into AnchorStats-compatible layout.
-    // We track sum_k0/sum_k1 as aggregated per-dim sums across layers.
-    for (uint32_t li = 0; li < n_layers; ++li) {
-        float unit[256] = {};
-        float r         = adapter_.read_k_unrot_cell(static_cast<int32_t>(li), cell, cfg.eps_min, unit);
-        if (r > cfg.eps_min) {
-            for (uint32_t d = 0; d < 256; ++d) {
-                c.sum_k0[d] += unit[d];
+    for (uint32_t cell : c.cells) {
+        if (n_layers == 0) {
+            float unit[256] = {};
+            const float r = adapter_.read_k_unrot_cell(0, cell, dim0, dim1, cfg.eps_min, unit);
+            if (r > cfg.eps_min) { sum_r += r; max_r = std::max(max_r, r); ++count; }
+        } else {
+            for (int li = 0; li < n_layers; ++li) {
+                float unit[256] = {};
+                const float r = adapter_.read_k_unrot_cell((uint32_t) li, cell, dim0, dim1, cfg.eps_min, unit);
+                if (r > cfg.eps_min) { sum_r += r; max_r = std::max(max_r, r); ++count; }
             }
-            c.r_max0 = std::max(c.r_max0, r);
         }
     }
+    c.avg_r = count > 0 ? (float) (sum_r / count) : 0.0f;
+    c.max_r = max_r;
     c.stats_valid = true;
 }
 
-float Evictor::chunk_score(const Chunk & c) const {
-    // Stage A: per-layer, per-head raw scores are already in c.raw_score[6][2]
-    // (computed during ensure_stats/seal). Aggregate across layers/heads.
+float Evictor::chunk_score(Chunk & c) {
+    ensure_stats(c);
 
-    float layer_scores[6] = {};
-    for (uint32_t li = 0; li < 6; ++li) {
-        float head_sum = 0.0f;
-        for (uint32_t hi = 0; hi < 2; ++hi) {
-            head_sum += c.raw_score[li][hi];
-        }
-        layer_scores[li] = head_sum / 2.0f;
-    }
-
-    // Stage B: pooling across dims (blend or p90).
-    float pooled = 0.0f;
-    if (cfg.nestedkiv_pool == EvictorConfig::PoolMode::p90) {
-        // P90-ish: take max across layers as conservative estimate.
-        pooled = layer_scores[0];
-        for (uint32_t li = 1; li < 6; ++li) {
-            pooled = std::max(pooled, layer_scores[li]);
-        }
-    } else {
-        // Blend: mean of layer scores.
-        float    sum = 0.0f;
-        uint32_t cnt = 0;
-        for (uint32_t li = 0; li < 6; ++li) {
-            if (layer_scores[li] > 0.0f) {
-                sum += layer_scores[li];
-                cnt++;
-            }
-        }
-        pooled = cnt > 0 ? sum / static_cast<float>(cnt) : 0.0f;
-    }
-
-    // Stage C: head fusion (max or weighted), entity bonus, user-turn mult.
-    float score = pooled;
+    float base = cfg.nestedkiv_pool == EvictorConfig::PoolMode::p90
+               ? c.max_r
+               : c.avg_r;
     if (cfg.nestedkiv_head_fusion == EvictorConfig::HeadFusion::weighted) {
-        score = 0.6f * score + 0.4f * std::max(c.r_max0, c.r_max1);
+        base = 0.6f * base + 0.4f * c.max_r;
     } else {
-        score = std::max(score, std::max(c.r_max0, c.r_max1));
+        base = std::max(base, c.max_r);
     }
-
-    // Entity bonus.
-    if (cfg.rp_entity_bonus > 0.0f) {
-        score += static_cast<float>(c.tokens) * cfg.rp_entity_bonus;
-    }
-
-    // User-turn multiplier.
+    float score = base;
+    score += (float) c.cells.size() * cfg.rp_entity_bonus;
     score *= cfg.user_turn_mult;
 
-    // DeltaS positive-only additive rescue boost (Step 9, v1).
-    // Pooled per chunk with anti-dilution: 0.5*mean + 0.5*top3, clamped [0,3].
     if (cfg.mode == EvictorConfig::Mode::deltas && cfg.lambda_delta > 0.0f && !deltas_tok_.empty()) {
         std::vector<float> tok_deltas;
-        tok_deltas.reserve(c.n);
-        for (uint32_t i = 0; i < c.n; ++i) {
-            const uint32_t abs_tok = c.start + i;
-            if (abs_tok < deltas_tok_.size()) {
-                tok_deltas.push_back(deltas_tok_[abs_tok]);
-            }
+        tok_deltas.reserve(c.cells.size());
+        for (size_t i = 0; i < c.cells.size(); ++i) {
+            const uint32_t abs_tok = c.tok_start + (uint32_t) i;
+            if (abs_tok < deltas_tok_.size()) tok_deltas.push_back(deltas_tok_[abs_tok]);
         }
         if (!tok_deltas.empty()) {
             std::sort(tok_deltas.begin(), tok_deltas.end(), std::greater<float>());
@@ -199,344 +136,237 @@ float Evictor::chunk_score(const Chunk & c) const {
             float mean_all = 0.0f, mean_top = 0.0f;
             for (float v : tok_deltas) mean_all += v;
             for (size_t i = 0; i < k; ++i) mean_top += tok_deltas[i];
-            const float delta_c = 0.5f * (mean_all / float(tok_deltas.size())) +
-                                  0.5f * (mean_top / float(k));
-            const float boost   = std::clamp(delta_c, 0.0f, 3.0f);
-            score += cfg.lambda_delta * boost;
+            const float delta_c = 0.5f * (mean_all / (float) tok_deltas.size()) +
+                                  0.5f * (mean_top / (float) k);
+            score += cfg.lambda_delta * std::clamp(delta_c, 0.0f, 3.0f);
         }
     }
-
+    c.score = score;
     return score;
 }
 
-/// Main eviction entry: free at least n_new cells, respecting hard cap n_ctx.
-/// Drops lowest-scoring chunks across T1/T2/T3 tiers, with burst-guard on T0.
-/// Phases: cascade promote → score & sort → try drop weakest tier → T3 merge-pair backstop → hard-ceiling termination loop.
-/// Complexity: O(total_chunks log total_chunks) due to sorting, with bounded tier passes.
 void Evictor::evict_to_free(uint32_t n_new, bool protect_sink_card) {
-    // Logit-gate hard-cap fallback: evict cells with smallest saved entropy/PPL.
+    const uint32_t used = adapter_.used_kv();
+    if (used == 0 || n_new == 0) return;
+    const uint32_t need = std::min(n_new, used);
+    uint32_t dropped = 0;
+
     if (cfg.mode == EvictorConfig::Mode::logitgate) {
-        uint32_t used = adapter_.used_kv();
-        if (used == 0) return;
-        uint32_t need = n_new;
-        if (need > used) need = used;
-        std::vector<uint32_t> idx(used);
-        for (uint32_t i = 0; i < used; i++) idx[i] = i;
-        std::sort(idx.begin(), idx.end(), [this](uint32_t a, uint32_t b) {
-            float va = (a < kv_gate_saved_.size()) ? kv_gate_saved_[a] : 0.0f;
-            float vb = (b < kv_gate_saved_.size()) ? kv_gate_saved_[b] : 0.0f;
-            return va < vb;
+        std::vector<uint32_t> ids = adapter_.used_cell_ids();
+        std::sort(ids.begin(), ids.end());
+        const uint32_t protect_prefix = (protect_sink_card && cfg.kv_gate_protect_special)
+                                            ? std::min<uint32_t>(cfg.sink_cap, ids.size()) : 0;
+        std::vector<uint32_t> candidates;
+        candidates.reserve(ids.size());
+        for (uint32_t i = protect_prefix; i < ids.size(); ++i) candidates.push_back(ids[i]);
+
+        std::vector<float> score(candidates.size(), 0.0f);
+        std::vector<uint8_t> score_valid(candidates.size(), 0);
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            const uint32_t cell = candidates[i];
+            if (cell < kv_gate_valid_.size() && kv_gate_valid_[cell]) {
+                score[i] = cell < kv_gate_saved_.size() ? kv_gate_saved_[cell] : 0.0f;
+                score_valid[i] = 1;
+            }
+        }
+        if (cfg.kv_gate_fallback == EvictorConfig::Fallback::keymem_nestedkv && !cfg.force_random) {
+            const int n_layers = (int) adapter_.mem_attn_layer_ids().size();
+            const int dim0 = cfg.nestedkiv_dims == EvictorConfig::DimsMode::full_256 ? 0 : 64;
+            for (size_t i = 0; i < candidates.size(); ++i) {
+                if (score_valid[i]) continue;
+                double sum = 0.0;
+                uint32_t cnt = 0;
+                const int layers = std::max(1, n_layers);
+                for (int li = 0; li < layers; ++li) {
+                    float unit[256] = {};
+                    const float r = adapter_.read_k_unrot_cell((uint32_t) li, candidates[i], dim0, 256, cfg.eps_min, unit);
+                    if (r > cfg.eps_min) { sum += r; ++cnt; }
+                }
+                score[i] = cnt > 0 ? (float) (sum / cnt) : 0.0f;
+            }
+        }
+        std::vector<size_t> order(candidates.size());
+        std::iota(order.begin(), order.end(), 0);
+        uint64_t seed = 0x9e3779b97f4a7c15ULL ^ (uint64_t) candidates.size();
+        for (uint32_t c : candidates) seed = seed * 6364136223846793005ULL + c + 1;
+        std::mt19937 rng((uint32_t) (seed ^ (seed >> 32)));
+        std::shuffle(order.begin(), order.end(), rng);
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            if (score_valid[a] != score_valid[b]) return score_valid[a] > score_valid[b];
+            return score[a] < score[b];
         });
-        std::vector<uint32_t> to_drop(idx.begin(), idx.begin() + need);
-        adapter_.drop_cells(to_drop);
-        logical_tokens_ = (logical_tokens_ > need) ? logical_tokens_ - need : 0;
-        hist_tokens_ = (hist_tokens_ > need) ? hist_tokens_ - need : 0;
-        last_dropped_ = need;
-        compaction_step_++;
+
+        const uint32_t drop_n = std::min<uint32_t>(need, (uint32_t) order.size());
+        std::vector<uint32_t> to_drop;
+        to_drop.reserve(drop_n);
+        for (uint32_t i = 0; i < drop_n; ++i) to_drop.push_back(candidates[order[i]]);
+        if (!to_drop.empty()) adapter_.drop_cells(to_drop);
+        for (uint32_t cell : to_drop) {
+            if (cell < kv_gate_saved_.size()) kv_gate_saved_[cell] = 0.0f;
+            if (cell < kv_gate_valid_.size()) kv_gate_valid_[cell] = 0;
+        }
+        dropped = (uint32_t) to_drop.size();
+        logical_tokens_ = logical_tokens_ > dropped ? logical_tokens_ - dropped : 0;
+        hist_tokens_ = adapter_.used_kv();
+        last_dropped_ = dropped;
+        ++compaction_step_;
         return;
     }
 
-    // Under-budget gate: if total usage is already at/below cap, no drops.
-    if (used_kv() <= cfg.n_ctx) {
-        return;
-    }
-
-    // T-tier cascade: T0 -> T1 -> T2 -> T3.
-    cascade_promote();
-
-    // Recompute hist_tokens_ after cascade trim.
-    hist_tokens_ = 0;
-    for (const auto & c : t1_) {
-        hist_tokens_ += c.n;
-    }
-    for (const auto & c : t2_) {
-        hist_tokens_ += c.n;
-    }
-    for (const auto & c : t3_) {
-        hist_tokens_ += c.n;
-    }
-
-    uint32_t sink_card_recent = cfg.sink_cap + cfg.card_cap + cfg.recent_cap;
-    uint32_t target_hist      = cfg.n_ctx > sink_card_recent ? cfg.n_ctx - sink_card_recent : 0;
-
-    uint32_t t0_tokens = 0;
-    for (const auto & c : t0_) {
-        t0_tokens += c.n;
-    }
-    uint32_t need_drop = hist_tokens_ + t0_tokens - target_hist;
-    if (need_drop == 0) {
-        return;
-    }
-
-    // Score all chunks across t1_/t2_/t3_ (t0_ protected by burst guard).
-    std::vector<const Chunk *> scored;
-    for (auto & c : t1_) {
-        scored.push_back(&c);
-    }
-    for (auto & c : t2_) {
-        scored.push_back(&c);
-    }
-    for (auto & c : t3_) {
-        scored.push_back(&c);
-    }
-
-    buckets_.reset();
-    std::sort(scored.begin(), scored.end(),
-              [this](const Chunk * a, const Chunk * b) { return chunk_score(*a) < chunk_score(*b); });
-
-    // Normal pass: drop from weakest first, never T0 newest.
-    uint32_t dropped            = 0;
+    std::vector<uint8_t> drop_cell(adapter_.n_cells(), 0);
+    std::vector<uint8_t> drop_chunk(chunks_.size(), 0);
     std::vector<uint32_t> dropped_cells;
-    auto     try_drop_tier = [&](std::vector<Chunk> & tier) -> uint32_t {
-        uint32_t d = 0;
-        while (!tier.empty() && dropped < need_drop) {
-            if (tier.size() == 1) {
-                break;  // burst guard: keep newest
-            }
-            auto weakest = std::min_element(tier.begin(), tier.end(), [this](const Chunk & a, const Chunk & b) {
-                return chunk_score(a) < chunk_score(b);
-            });
-            // Record physical cells being dropped before erasing the chunk.
-            for (uint32_t cell = weakest->start; cell < weakest->start + weakest->n; ++cell) {
-                dropped_cells.push_back(cell);
-            }
-            dropped += weakest->n;
-            d += weakest->n;
-            tier.erase(weakest);
-        }
-        return d;
-    };
+    dropped_cells.reserve(need);
 
-    dropped += try_drop_tier(t3_);
-    dropped += try_drop_tier(t2_);
-    dropped += try_drop_tier(t1_);
-
-    // T3 merge-pair backstop: merge weakest pairs, drop lower-scored.
-    while (dropped < need_drop && t3_.size() >= 2) {
-        auto w1 = std::min_element(t3_.begin(), t3_.end(), [this](const Chunk & a, const Chunk & b) {
-            return chunk_score(a) < chunk_score(b);
+    if (!chunks_.empty()) {
+        std::vector<size_t> order(chunks_.size());
+        std::iota(order.begin(), order.end(), 0);
+        for (size_t idx : order) chunk_score(chunks_[idx]);
+        std::sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+            if (chunks_[a].score != chunks_[b].score) return chunks_[a].score < chunks_[b].score;
+            return a > b;
         });
-        t3_.erase(w1);
-        auto    w2       = std::min_element(t3_.begin(), t3_.end(), [this](const Chunk & a, const Chunk & b) {
-            return chunk_score(a) < chunk_score(b);
-        });
-        Chunk & survivor = *w2;
-        for (uint32_t d = 0; d < 256; ++d) {
-            survivor.sum_k0[d] += w1->sum_k0[d];
-            survivor.sum_k1[d] += w1->sum_k1[d];
-        }
-        survivor.n += w1->n;
-        survivor.r_max0 = std::max(survivor.r_max0, w1->r_max0);
-        survivor.r_max1 = std::max(survivor.r_max1, w1->r_max1);
-        dropped += w1->n;
-    }
 
-    // Hard-ceiling termination loop: drop absolute weakest incl. newest
-    // as guaranteed last resort. Bounded by remaining chunks to ensure
-    // termination even if scoring returns equal values.
-    if (dropped < need_drop) {
-        std::vector<const Chunk *> all;
-        for (auto & c : t1_) {
-            all.push_back(&c);
-        }
-        for (auto & c : t2_) {
-            all.push_back(&c);
-        }
-        for (auto & c : t3_) {
-            all.push_back(&c);
-        }
-        std::sort(all.begin(), all.end(),
-                  [this](const Chunk * a, const Chunk * b) { return chunk_score(*a) < chunk_score(*b); });
-        size_t idx = 0;
-        while (dropped < need_drop && idx < all.size()) {
-            // Record physical cells being dropped before erasing the chunk.
-            for (uint32_t cell = all[idx]->start; cell < all[idx]->start + all[idx]->n; ++cell) {
-                dropped_cells.push_back(cell);
+        const size_t newest = chunks_.size() - 1;
+        auto take_chunk = [&](size_t idx) {
+            if (drop_chunk[idx]) return;
+            drop_chunk[idx] = 1;
+            for (uint32_t cell : chunks_[idx].cells) {
+                if (cell < drop_cell.size() && !drop_cell[cell]) {
+                    drop_cell[cell] = 1;
+                    dropped_cells.push_back(cell);
+                    ++dropped;
+                }
             }
-            dropped += all[idx]->n;
-            auto erase_from = [&](std::vector<Chunk> & tier) {
-                tier.erase(
-                    std::remove_if(tier.begin(), tier.end(), [ptr = all[idx]](const Chunk & c) { return &c == ptr; }),
-                    tier.end());
-            };
-            erase_from(t1_);
-            erase_from(t2_);
-            erase_from(t3_);
-            ++idx;
+        };
+
+        for (size_t idx : order) {
+            if (dropped >= need) break;
+            if (protect_sink_card && chunks_.size() > 1 && idx == newest) continue;
+            take_chunk(idx);
+        }
+        if (dropped < need) {
+            for (size_t idx : order) {
+                if (dropped >= need) break;
+                take_chunk(idx);
+            }
         }
     }
 
-    last_dropped_ = dropped;
-    hist_tokens_ -= dropped;
-    compaction_step_++;
+    uint32_t extra_dropped = 0;
+    if (dropped < need) {
+        const uint32_t rem = need - dropped;
+        extra_dropped = adapter_.drop_oldest(rem, protect_sink_card ? 1u : 0u);
+        dropped += extra_dropped;
+    }
 
-    // Drop mode: literally free the dropped cells instead of compacting survivors.
+    logical_tokens_ = logical_tokens_ > dropped ? logical_tokens_ - dropped : 0;
+
     if (cfg.mode == EvictorConfig::Mode::drop) {
-        if (!dropped_cells.empty()) {
-            adapter_.drop_cells(dropped_cells);
-        }
-        return;
-    }
-
-    // Physical compaction via adapter.
-    std::vector<CellSpan> survivors;
-    for (const auto & tier : { &t0_, &t1_, &t2_, &t3_ }) {
-        for (const auto & c : *tier) {
-            survivors.push_back({ c.start, c.n });
-        }
-    }
-    std::sort(survivors.begin(), survivors.end(),
-              [](const CellSpan & a, const CellSpan & b) { return a.cell < b.cell; });
-
-    if (!survivors.empty() && adapter_.compact_keep_ranges(survivors)) {
-        uint32_t offset = 0;
-        for (auto & tier : { &t0_, &t1_, &t2_, &t3_ }) {
-            for (auto & c : *tier) {
-                c.start = offset;
-                offset += c.n;
+        if (!dropped_cells.empty()) adapter_.drop_cells(dropped_cells);
+        if (extra_dropped > 0) {
+            resync_from_adapter();
+        } else {
+            std::vector<Chunk> kept;
+            kept.reserve(chunks_.size());
+            for (size_t i = 0; i < chunks_.size(); ++i) {
+                if (!drop_chunk[i]) kept.push_back(std::move(chunks_[i]));
             }
+            chunks_.swap(kept);
+            hist_tokens_ = 0;
+            for (const auto & c : chunks_) hist_tokens_ += (uint32_t) c.cells.size();
+        }
+        last_dropped_ = dropped;
+        ++compaction_step_;
+        return;
+    }
+
+    std::vector<uint32_t> keep_cells = adapter_.used_cell_ids();
+    keep_cells.erase(std::remove_if(keep_cells.begin(), keep_cells.end(), [&](uint32_t c) {
+        return c < drop_cell.size() && drop_cell[c];
+    }), keep_cells.end());
+    std::sort(keep_cells.begin(), keep_cells.end());
+
+    std::vector<uint32_t> mapping = adapter_.compact_keep_cells(keep_cells);
+    if (mapping.empty()) {
+        if (!dropped_cells.empty()) adapter_.drop_cells(dropped_cells);
+        resync_from_adapter();
+        last_dropped_ = dropped;
+        ++compaction_step_;
+        return;
+    }
+
+    std::vector<Chunk> kept;
+    kept.reserve(chunks_.size());
+    for (size_t i = 0; i < chunks_.size(); ++i) {
+        if (drop_chunk[i]) continue;
+        Chunk c = std::move(chunks_[i]);
+        std::vector<uint32_t> mapped;
+        mapped.reserve(c.cells.size());
+        for (uint32_t cell : c.cells) {
+            if (cell < mapping.size() && mapping[cell] != UINT32_MAX) mapped.push_back(mapping[cell]);
+        }
+        if (!mapped.empty()) {
+            c.cells.swap(mapped);
+            c.stats_valid = false;
+            kept.push_back(std::move(c));
         }
     }
-}
-
-void Evictor::cascade_promote() {
-    promote_t0_to_t1();
-    promote_t1_to_t2();
-    promote_t2_to_t3();
-}
-
-void Evictor::promote_t0_to_t1() {
-    if (t0_.empty()) {
-        return;
-    }
-    while (t0_.size() > 1) {
-        Chunk c = std::move(t0_.front());
-        t0_.erase(t0_.begin());
-        c.n           = c.n - c.n / 4;  // approx floor(n * 0.75)
-        c.token_count = c.n;
-        t1_.push_back(std::move(c));
-    }
-}
-
-void Evictor::promote_t1_to_t2() {
-    while (!t1_.empty()) {
-        Chunk c = std::move(t1_.front());
-        t1_.erase(t1_.begin());
-        t2_.push_back(std::move(c));
-    }
-}
-
-void Evictor::promote_t2_to_t3() {
-    while (!t2_.empty()) {
-        Chunk c = std::move(t2_.front());
-        t2_.erase(t2_.begin());
-        t3_.push_back(std::move(c));
-    }
-}
-
-void Evictor::merge_t3_pair() {
-    if (t3_.size() < 2) {
-        return;
-    }
-    auto w1 = std::min_element(t3_.begin(), t3_.end(),
-                               [this](const Chunk & a, const Chunk & b) { return chunk_score(a) < chunk_score(b); });
-    t3_.erase(w1);
-    auto    w2 = std::min_element(t3_.begin(), t3_.end(),
-                                  [this](const Chunk & a, const Chunk & b) { return chunk_score(a) < chunk_score(b); });
-    Chunk & survivor = *w2;
-    for (uint32_t d = 0; d < 256; ++d) {
-        survivor.sum_k0[d] += w1->sum_k0[d];
-        survivor.sum_k1[d] += w1->sum_k1[d];
-    }
-    survivor.n += w1->n;
-    survivor.r_max0 = std::max(survivor.r_max0, w1->r_max0);
-    survivor.r_max1 = std::max(survivor.r_max1, w1->r_max1);
-}
-
-void Evictor::rollover_if_needed() {
-    fp16_sink_size_ = cfg.sink_cap;
-    fp16_card_size_ = cfg.card_cap;
-    rollover_base_  = logical_tokens_;
+    chunks_.swap(kept);
+    remap_kv_gate(mapping);
+    hist_tokens_ = 0;
+    for (const auto & c : chunks_) hist_tokens_ += (uint32_t) c.cells.size();
+    last_dropped_ = dropped;
+    ++compaction_step_;
 }
 
 void Evictor::resync_from_adapter() {
+    chunks_.clear();
     hist_tokens_ = adapter_.used_kv();
+    logical_tokens_ = hist_tokens_;
+    if (kv_gate_saved_.size() < adapter_.n_cells()) kv_gate_saved_.resize(adapter_.n_cells(), 0.0f);
+    if (kv_gate_valid_.size() < adapter_.n_cells()) kv_gate_valid_.resize(adapter_.n_cells(), 0);
 }
 
 uint32_t Evictor::used_kv() const {
-    uint32_t u = cfg.sink_cap + cfg.card_cap;
-    for (const auto & c : t0_) {
-        u += c.n;
+    return adapter_.used_kv();
+}
+
+uint32_t Evictor::last_dropped_tokens() const { return last_dropped_; }
+uint32_t Evictor::compaction_step() const { return compaction_step_; }
+uint32_t Evictor::logical_tokens() const { return logical_tokens_; }
+uint32_t Evictor::hist_tokens() const { return hist_tokens_; }
+
+void Evictor::kv_gate_record(uint32_t cell, float val) {
+    if (cell >= adapter_.n_cells()) return;
+    if (cell >= kv_gate_saved_.size()) kv_gate_saved_.resize(cell + 1, 0.0f);
+    if (cell >= kv_gate_valid_.size()) kv_gate_valid_.resize(cell + 1, 0);
+    kv_gate_saved_[cell] = val;
+    kv_gate_valid_[cell] = 1;
+}
+
+void Evictor::remap_kv_gate(const std::vector<uint32_t> & mapping) {
+    std::vector<float> next(adapter_.n_cells(), 0.0f);
+    std::vector<uint8_t> next_valid(adapter_.n_cells(), 0);
+    for (size_t old_cell = 0; old_cell < mapping.size() && old_cell < kv_gate_saved_.size(); ++old_cell) {
+        const uint32_t dst = mapping[old_cell];
+        if (dst != UINT32_MAX && dst < next.size()) {
+            next[dst] = kv_gate_saved_[old_cell];
+            next_valid[dst] = old_cell < kv_gate_valid_.size() ? kv_gate_valid_[old_cell] : 0;
+        }
     }
-    for (const auto & c : t1_) {
-        u += c.n;
-    }
-    for (const auto & c : t2_) {
-        u += c.n;
-    }
-    for (const auto & c : t3_) {
-        u += c.n;
-    }
-    return u;
+    kv_gate_saved_.swap(next);
+    kv_gate_valid_.swap(next_valid);
 }
 
-uint32_t Evictor::last_dropped_tokens() const {
-    return last_dropped_;
+void Evictor::note_external_drop(uint32_t n) {
+    logical_tokens_ = logical_tokens_ > n ? logical_tokens_ - n : 0;
+    hist_tokens_ = adapter_.used_kv();
 }
 
-uint32_t Evictor::compaction_step() const {
-    return compaction_step_;
-}
-
-uint32_t Evictor::logical_tokens() const {
-    return logical_tokens_;
-}
-
-uint32_t Evictor::rollover_base() const {
-    return rollover_base_;
-}
-
-uint32_t Evictor::fp16_sink_size() const {
-    return fp16_sink_size_;
-}
-
-uint32_t Evictor::fp16_card_size() const {
-    return fp16_card_size_;
-}
-
-uint32_t Evictor::hist_tokens() const {
-    return hist_tokens_;
-}
-
-void Evictor::test_set_logical_tokens(uint32_t v) {
-    logical_tokens_ = v;
-}
-
-void Evictor::test_clear() {
-    t0_.clear();
-    t1_.clear();
-    t2_.clear();
-    t3_.clear();
-    buckets_.reset();
-    hist_tokens_     = 0;
-    compaction_step_ = 0;
-    last_dropped_    = 0;
-    rollover_base_   = 0;
-    logical_tokens_  = 0;
-    sink_card_init_  = false;
-}
-
-void Evictor::test_add_hist(uint32_t n) {
-    Chunk c;
-    c.start       = 0;
-    c.n           = n;
-    c.token_count = n;
-    c.modality    = Modality::TEXT;
-    c.role        = Role::USER;
-    c.stats_valid = false;
-    t0_.push_back(std::move(c));
-    hist_tokens_ += n;
-    logical_tokens_ += n;
+void Evictor::kv_gate_forget(uint32_t cell) {
+    if (cell < kv_gate_saved_.size()) kv_gate_saved_[cell] = 0.0f;
+    if (cell < kv_gate_valid_.size()) kv_gate_valid_[cell] = 0;
 }
 
 }  // namespace evictor

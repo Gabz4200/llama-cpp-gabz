@@ -284,7 +284,14 @@ llama_memory_recurrent::llama_memory_recurrent(
                     lazy ? " (anonymous mmap, lazily zeroed)" : "");
             ctxs_bufs.emplace_back(std::move(ctx), buf);
             if (lazy) {
-                mmaps.push_back({ buf, ptr, size });
+                try {
+                    mmaps.push_back({ buf, ptr, size });
+                } catch (...) {
+#ifdef __linux__
+                    munmap(ptr, size);
+#endif
+                    throw;
+                }
             }
         }
 

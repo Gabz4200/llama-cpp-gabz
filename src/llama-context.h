@@ -360,6 +360,8 @@ private:
     std::vector<float> kv_gate_ring_;
     size_t             kv_gate_ring_pos_ = 0;
     bool               kv_gate_ring_full_ = false;
+    std::vector<uint32_t> kv_gate_recent_;
+    std::vector<uint8_t>  kv_gate_recent_keep_;
     // dspark drafter: staged target-tap context window for the next decode call.
     // see llama_dspark_ctx in llama-graph.h for why this needs its own side channel
     // instead of riding batch.token/embd.

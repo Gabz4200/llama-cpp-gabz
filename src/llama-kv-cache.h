@@ -161,6 +161,8 @@ public:
     uint32_t get_n_seq_max() const;
     uint32_t get_n_stream() const;
 
+    void reset_stream_heads(uint32_t head = 0);
+
     bool get_has_shift() const;
 
     ggml_type type_k() const;

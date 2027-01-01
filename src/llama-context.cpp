@@ -424,13 +424,7 @@ llama_context::llama_context(
             LLAMA_LOG_WARN("%s: n_ctx is not divisible by n_seq_max - rounding down to %u\n", __func__, cparams.n_ctx);
         }
 
-        // The evictor enforces a hard cap of 8196 cells for the attention cache.
-        // To avoid OOM, clamp the KV cache allocation to this ceiling.
-        if (cparams.n_ctx_seq > 8196u) {
-            cparams.n_ctx_seq = 8196u;
-            cparams.n_ctx = cparams.n_ctx_seq * cparams.n_seq_max;
-            LLAMA_LOG_INFO("%s: n_ctx_seq capped to 8196 for evictor ceiling, n_ctx=%u\n", __func__, cparams.n_ctx);
-        }
+        const bool evictor_enabled = false; // disabled: evictor core not production-ready
     }
 
     LLAMA_LOG_INFO("%s: n_seq_max             = %u\n",   __func__, cparams.n_seq_max);
@@ -553,97 +547,85 @@ llama_context::llama_context(
         }
     }
 
-    // Phase 4: attach the isolated evictor to the attention (KV) cache so the hard cap
-    // (used_kv + n_new <= n_ctx, hard-coded 8196) is enforced on every decode.
-    if (!hparams.vocab_only && memory) {
-        // Pass the KV cache from memory to the evictor adapter.
-        // memory may be a plain llama_kv_cache, a llama_kv_cache_iswa, or a
-        // llama_memory_hybrid wrapper around one (for recurrent+attention models).
+    // evictor attachment is disabled: the core is not production-ready
+    if (false) {
         llama_kv_cache * kv = nullptr;
         if (auto * kv_direct = dynamic_cast<llama_kv_cache *>(memory.get())) {
             kv = kv_direct;
         } else if (auto * kv_iswa = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
             kv = kv_iswa->get_base();
-        } else if (auto * hyb = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
-            kv = hyb->get_mem_attn();
-        } else if (auto * hyb_iswa = dynamic_cast<llama_memory_hybrid_iswa *>(memory.get())) {
-            kv = hyb_iswa->get_mem_attn()->get_base();
+        } else if (auto * kv_hybrid = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+            kv = kv_hybrid->get_mem_attn();
+        } else if (auto * kv_hybrid_iswa = dynamic_cast<llama_memory_hybrid_iswa *>(memory.get())) {
+            kv = kv_hybrid_iswa->get_mem_attn()->get_base();
         }
-        evict_adapter_ = std::make_unique<evictor::IKVAdapterLlama>(this, kv);
-        evictor::EvictorConfig ecfg;
-        ecfg.n_ctx = std::min<uint32_t>(cparams.n_ctx, 8196u);
-        // never allow the logical cap above the physical attention-cache cell count
-        if (evict_adapter_->n_cells() > 0) {
-            ecfg.n_ctx = std::min<uint32_t>({ecfg.n_ctx, evict_adapter_->n_cells()});
+        if (kv != nullptr && kv->get_n_stream() != 1) {
+            LLAMA_LOG_WARN("%s: evictor requires a single-stream KV cache, disabling\n", __func__);
+            kv = nullptr;
         }
-        // Phase 6 ablation variables (one at a time; defaults are the current config).
-        ecfg.nestedkiv_dims = (params.evictor_nestedkiv_dims == "full-256")
-                                ? evictor::EvictorConfig::DimsMode::full_256
-                                : evictor::EvictorConfig::DimsMode::k64_255;
-        ecfg.nestedkiv_pool = (params.evictor_nestedkiv_pool == "p90")
-                                ? evictor::EvictorConfig::PoolMode::p90
-                                : evictor::EvictorConfig::PoolMode::blend;
-        ecfg.nestedkiv_head_fusion = (params.evictor_nestedkiv_head_fusion == "weighted")
-                                         ? evictor::EvictorConfig::HeadFusion::weighted
-                                         : evictor::EvictorConfig::HeadFusion::max;
-        ecfg.rp_entity_bonus = (float)std::atof(params.evictor_rp_entity_bonus.c_str());
-        ecfg.user_turn_mult = (float)std::atof(params.evictor_user_turn_mult.c_str());
-        ecfg.kv_quant = (params.evictor_kv_quant == "q4_0")
-                            ? evictor::EvictorConfig::KQuant::q4_0
-                            : evictor::EvictorConfig::KQuant::q8_0;
-        ecfg.mode = (params.kv_gate_mode != "none")
-                        ? evictor::EvictorConfig::Mode::logitgate
-                        : (params.evictor_mode == "drop")
-                            ? evictor::EvictorConfig::Mode::drop
-                            : (params.evictor_mode == "deltas")
-                                ? evictor::EvictorConfig::Mode::deltas
-                                : evictor::EvictorConfig::Mode::compact;
-
-        // DeltaS side-channel trace buffer (only when Mode::deltas with lambda > 0).
-        if (params.evictor_mode == "deltas" && params.evictor_lambda_delta > 0.0f) {
-            const int n_layers = std::max<int>(1, llama_model_n_layer(&model));
-            const int h_v      = 16; // conservative default; overridden by model if available
-            const int max_ctx  = (int) std::min<uint32_t>(cparams.n_ctx, 8196u);
-            params.evictor_deltas_trace        = nullptr;
-            params.evictor_deltas_max_ctx      = max_ctx;
-            params.evictor_deltas_h_v          = h_v;
-            params.evictor_deltas_n_layers     = n_layers;
-
-            deltas_trace_buf_.resize((size_t) n_layers * (size_t) max_ctx * (size_t) h_v, 0.0f);
-            params.evictor_deltas_trace = deltas_trace_buf_.data();
-
-            ecfg.lambda_delta          = params.evictor_lambda_delta;
-            ecfg.deltas_trace          = params.evictor_deltas_trace;
-            ecfg.deltas_max_ctx        = max_ctx;
-            ecfg.deltas_h_v            = h_v;
-            ecfg.deltas_n_layers       = n_layers;
-        } else {
-            ecfg.lambda_delta          = params.evictor_lambda_delta;
-            ecfg.deltas_trace          = nullptr;
-            ecfg.deltas_max_ctx        = 0;
-            ecfg.deltas_h_v            = 0;
-            ecfg.deltas_n_layers       = 0;
+        if (kv != nullptr) {
+            evict_adapter_ = std::make_unique<evictor::IKVAdapterLlama>(this, kv);
+            evictor::EvictorConfig ecfg;
+            ecfg.n_ctx = std::min<uint32_t>({cparams.n_ctx_seq, 8196u, evict_adapter_->n_cells()});
+            ecfg.nestedkiv_dims = params.evictor_nestedkiv_dims ? evictor::EvictorConfig::DimsMode::full_256
+                                                               : evictor::EvictorConfig::DimsMode::k64_255;
+            ecfg.nestedkiv_pool = params.evictor_nestedkiv_pool ? evictor::EvictorConfig::PoolMode::p90
+                                                                : evictor::EvictorConfig::PoolMode::blend;
+            ecfg.nestedkiv_head_fusion = params.evictor_nestedkiv_head_fusion
+                                                ? evictor::EvictorConfig::HeadFusion::weighted
+                                                : evictor::EvictorConfig::HeadFusion::max;
+            ecfg.rp_entity_bonus = params.evictor_rp_entity_bonus;
+            ecfg.user_turn_mult  = params.evictor_user_turn_mult;
+            const bool gate_mode = params.kv_gate_mode != 0;
+            ecfg.mode = gate_mode
+                            ? evictor::EvictorConfig::Mode::logitgate
+                            : (params.evictor_mode == 2)
+                                ? evictor::EvictorConfig::Mode::drop
+                                : (params.evictor_mode == 3)
+                                    ? evictor::EvictorConfig::Mode::deltas
+                                    : evictor::EvictorConfig::Mode::compact;
+            ecfg.lambda_delta = params.evictor_lambda_delta;
+            if (ecfg.mode == evictor::EvictorConfig::Mode::deltas && params.evictor_lambda_delta > 0.0f) {
+                const int n_layers = std::max<int>(1, llama_model_n_layer(&model));
+                const int h_v      = (int) std::max<uint32_t>(1, hparams.ssm_dt_rank);
+                const int max_ctx  = (int) std::min<uint32_t>(cparams.n_ctx_seq, 8196u);
+                deltas_trace_buf_.resize((size_t) n_layers * (size_t) max_ctx * (size_t) h_v, 0.0f);
+                cparams.evictor_deltas_trace    = deltas_trace_buf_.data();
+                cparams.evictor_deltas_max_ctx  = max_ctx;
+                cparams.evictor_deltas_h_v      = h_v;
+                cparams.evictor_deltas_n_layers = n_layers;
+                ecfg.deltas_trace          = cparams.evictor_deltas_trace;
+                ecfg.deltas_max_ctx        = max_ctx;
+                ecfg.deltas_h_v            = h_v;
+                ecfg.deltas_n_layers       = n_layers;
+            } else {
+                cparams.evictor_deltas_trace = nullptr;
+                ecfg.deltas_trace          = nullptr;
+                ecfg.deltas_max_ctx        = 0;
+                ecfg.deltas_h_v            = 0;
+                ecfg.deltas_n_layers       = 0;
+            }
+            cparams.evictor_lambda_delta = params.evictor_lambda_delta;
+            if (gate_mode) {
+                ecfg.kv_gate_mode = (params.kv_gate_mode == 1)
+                                        ? evictor::EvictorConfig::GateMetric::ENTROPY
+                                        : (params.kv_gate_mode == 2)
+                                            ? evictor::EvictorConfig::GateMetric::NLL
+                                            : evictor::EvictorConfig::GateMetric::PPL;
+                ecfg.kv_gate_thresh          = params.kv_gate_thresh;
+                ecfg.kv_gate_span_expand     = params.kv_gate_span_expand;
+                ecfg.kv_gate_keep_local      = params.kv_gate_keep_local;
+                ecfg.kv_gate_prefill_logits  = params.kv_gate_prefill_logits != 0;
+                ecfg.kv_gate_protect_special = params.kv_gate_protect_special != 0;
+                ecfg.kv_gate_fallback        = params.kv_gate_fallback == 1
+                                                    ? evictor::EvictorConfig::Fallback::random
+                                                    : evictor::EvictorConfig::Fallback::keymem_nestedkv;
+                ecfg.kv_gate_adaptive_q      = params.kv_gate_adaptive_q;
+            }
+            ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
+            evictor_ = std::make_unique<evictor::Evictor>(ecfg, *evict_adapter_);
+            evictor_hotpath_ = true;
         }
-        // Logit-gate config (only meaningful when Mode::logitgate).
-        if (params.kv_gate_mode != "none") {
-            ecfg.kv_gate_mode = (params.kv_gate_mode == "entropy")
-                                    ? evictor::EvictorConfig::GateMetric::ENTROPY
-                                    : (params.kv_gate_mode == "nll")
-                                        ? evictor::EvictorConfig::GateMetric::NLL
-                                        : (params.kv_gate_mode == "ppl")
-                                            ? evictor::EvictorConfig::GateMetric::PPL
-                                            : evictor::EvictorConfig::GateMetric::NONE;
-            ecfg.kv_gate_thresh         = params.kv_gate_thresh;
-            ecfg.kv_gate_span_expand    = params.kv_gate_span_expand;
-            ecfg.kv_gate_keep_local     = params.kv_gate_keep_local;
-            ecfg.kv_gate_prefill_logits = params.kv_gate_prefill_logits;
-            ecfg.kv_gate_protect_special= params.kv_gate_protect_special;
-            ecfg.kv_gate_fallback       = params.kv_gate_fallback;
-            ecfg.kv_gate_adaptive_q     = params.kv_gate_adaptive_q;
-        }
-        // Control: pure PRNG scorer (Random control baseline); set via env, no CLI flag.
-        ecfg.force_random = std::getenv("EVICTOR_FORCE_RANDOM") != nullptr;
-        evictor_ = std::make_unique<evictor::Evictor>(ecfg, *evict_adapter_);
     }
 
     // init backends
@@ -2453,6 +2435,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // handle any pending shifts/copies
     memory_update(false);
 
+    const uint32_t n_ctx_cap = evict_adapter_
+        ? std::min<uint32_t>({cparams.n_ctx_seq, 8196u, evict_adapter_->n_cells()}) : 0;
+
     // Logit-gate: score incoming single token X using previous logits z_{t-1}.
     bool kv_gate_keep_X = true;
     bool kv_gate_do_taildrop = false;
@@ -2460,8 +2445,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_all == 1 && kv_gate_prev_valid_ && !kv_gate_prev_logits_.empty()) {
         const int32_t X = batch_inp.tokens[0].id;
         auto st = evictor::compute_logit_gate(kv_gate_prev_logits_.data(), (int) n_vocab, X);
-        const float val = (evictor_->kv_gate_mode() == evictor::EvictorConfig::GateMetric::ENTROPY)
-                              ? st.entropy_nats : st.nll_nats;
+        const auto metric = evictor_->kv_gate_mode();
+        const float val = metric == evictor::EvictorConfig::GateMetric::ENTROPY ? st.entropy_nats
+                          : metric == evictor::EvictorConfig::GateMetric::PPL ? st.log_ppl
+                          : st.nll_nats;
         kv_gate_last_val_ = val;
         // adaptive quantile: if q>0, compute threshold from ring buffer
         float thresh = evictor_->kv_gate_thresh();
@@ -2497,35 +2484,35 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // Headroom check for tail-drop: need 1 free cell even if popping immediately.
     if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() && n_tokens_all == 1 &&
-        evictor_->used_kv() + 1 > 8196) {
+        evictor_->used_kv() + 1 > n_ctx_cap) {
         evictor_->evict_to_free(1, true);
     }
 
-    // Phase 4 hard-cap skeleton: never let a decode exceed the hard cap
-    // (used_kv + n_new <= n_ctx, capped at 8196). Drop oldest non-sink/card cells
-    // to make room before the cache searches for a slot.
+    // Hard-cap enforcement: never exceed n_ctx_cap. Drop lowest-scoring chunks/cells.
     if (evictor_ && evictor_hotpath_) {
-        const uint32_t n_ctx_cap = std::min<uint32_t>({cparams.n_ctx, 8196u, evict_adapter_->n_cells()});
         if (evictor_->used_kv() != evict_adapter_->used_kv()) {
             LLAMA_LOG_INFO("evictor: bookkeeping divergence (logical=%u physical=%u), resyncing",
                            evictor_->used_kv(), evict_adapter_->used_kv());
             evictor_->resync_from_adapter();
         }
         if (evictor_->used_kv() + n_tokens_all > n_ctx_cap) {
+            const uint32_t overage = evictor_->used_kv() + n_tokens_all - n_ctx_cap;
             const uint32_t logical_before = evictor_->used_kv();
             const uint32_t physical_before = evict_adapter_->used_kv();
-            evictor_->evict_to_free(n_tokens_all, true);
+            evictor_->evict_to_free(overage, true);
             const uint32_t logical_after = evictor_->used_kv();
             const uint32_t physical_after = evict_adapter_->used_kv();
-            LLAMA_LOG_INFO("evictor: evict n_new=%u dropped=%u logical %u->%u physical %u->%u cap=%u compactions=%u",
-                    n_tokens_all, evictor_->last_dropped_tokens(),
+            LLAMA_LOG_INFO("evictor: evict need=%u dropped=%u logical %u->%u physical %u->%u cap=%u compactions=%u",
+                    overage, evictor_->last_dropped_tokens(),
                     logical_before, logical_after, physical_before, physical_after, n_ctx_cap,
                     evictor_->compaction_step());
         }
         if (evict_adapter_->used_kv() + n_tokens_all > n_ctx_cap) {
             const uint32_t excess = evict_adapter_->used_kv() + n_tokens_all - n_ctx_cap;
-            LLAMA_LOG_ERROR("evictor: hard-cap safety net dropping %u cells", excess);
-            evict_adapter_->drop_oldest(excess, 0);
+            const uint32_t dropped = evict_adapter_->drop_oldest(excess, 0);
+            if (dropped < excess) {
+                LLAMA_LOG_ERROR("evictor: hard-cap safety net needed %u cells, dropped %u", excess, dropped);
+            }
             evictor_->resync_from_adapter();
         }
     }
@@ -2923,11 +2910,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // record the decoded batch in the evictor so the next turn can evict from real cells
     if (evictor_ && evictor_hotpath_) {
-        // Process DeltaS trace tokens from the GDN cache writes during this decode.
         if (evictor_->deltas_enabled()) {
-            const uint32_t n_new = n_tokens_all;
             const uint32_t tok_start = evictor_->logical_tokens(); // tokens before this batch
-            evictor_->deltas_update_tokens(n_new, tok_start, evictor::Modality::TEXT);
+            evictor_->deltas_update_tokens(n_tokens_all, tok_start);
         }
 
         auto cells = evict_adapter_->take_last_batch_cells();
@@ -2939,55 +2924,81 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             evictor_->resync_from_adapter();
         }
 
-        // Logit-gate: record saved metric for the decoded cell.
-        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
-            n_tokens_all == 1 && !cells.empty()) {
+        if (evictor_->logitgate_enabled() && n_tokens_all == 1 && !cells.empty()) {
             evictor_->kv_gate_record(cells.back(), kv_gate_last_val_);
-        }
-        // Logit-gate: tail-drop mem_attn cell if !keep_X (single-token path).
-        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
-            n_tokens_all == 1 && kv_gate_do_taildrop && !cells.empty()) {
-            evict_adapter_->drop_tail_cell(cells.back());
+            const int keep_local = std::max(0, evictor_->kv_gate_keep_local());
+            kv_gate_recent_.push_back(cells.back());
+            kv_gate_recent_keep_.push_back(kv_gate_do_taildrop ? 0 : 1);
+            while ((int) kv_gate_recent_.size() > keep_local) {
+                const uint32_t cand = kv_gate_recent_.front();
+                const bool keep_cand = kv_gate_recent_keep_.front() != 0;
+                kv_gate_recent_.erase(kv_gate_recent_.begin());
+                kv_gate_recent_keep_.erase(kv_gate_recent_keep_.begin());
+                bool can_drop = !keep_cand;
+                if (evictor_->kv_gate_protect_special() &&
+                    (evict_adapter_->used_kv() <= evictor_->sink_cap() || cand < evictor_->sink_cap())) {
+                    can_drop = false;
+                }
+                if (can_drop) {
+                    evict_adapter_->drop_tail_cell(cand);
+                    evictor_->kv_gate_forget(cand);
+                    evictor_->note_external_drop(1);
+                }
+            }
         }
 
         // Logit-gate prefill gating (post-decode compaction, non-invasive).
-        if (evictor_ && evictor_hotpath_ && evictor_->logitgate_enabled() &&
+        if (evictor_->logitgate_enabled() &&
             evictor_->kv_gate_prefill_logits() && n_tokens_all > 1 && cells.size() == n_tokens_all) {
-            // score each token using previous turn's / previous token's logits
-            std::vector<uint32_t> keep_cells;
+            const auto metric = evictor_->kv_gate_mode();
+            const int keep_local = std::max(0, evictor_->kv_gate_keep_local());
+            std::vector<uint32_t> used_ids = evict_adapter_->used_cell_ids();
+            std::sort(used_ids.begin(), used_ids.end());
+            const size_t protected_sink = evictor_->kv_gate_protect_special()
+                ? std::min<size_t>(evictor_->sink_cap(), used_ids.size()) : 0;
+            std::vector<uint8_t> protected_cell(evict_adapter_->n_cells(), 0);
+            for (size_t i = 0; i < protected_sink; ++i) protected_cell[used_ids[i]] = 1;
+
+            std::vector<uint8_t> drop_cell(evict_adapter_->n_cells(), 0);
             int span_cd = kv_gate_span_cooldown_;
+            uint32_t dropped_batch = 0;
             for (uint32_t i = 0; i < n_tokens_all; i++) {
+                if (i + (uint32_t) keep_local >= n_tokens_all || protected_cell[cells[i]]) continue;
                 float * z = (i == 0) ? (kv_gate_prev_valid_ ? kv_gate_prev_logits_.data() : nullptr)
                                       : get_logits_ith((int32_t)(i - 1));
-                if (!z) { keep_cells.push_back(cells[i]); continue; }
+                if (!z) {
+                    if (evictor_->kv_gate_fallback() == evictor::EvictorConfig::Fallback::random) {
+                        drop_cell[cells[i]] = 1;
+                        ++dropped_batch;
+                    }
+                    continue;
+                }
                 int32_t X = batch_inp.tokens[i].id;
                 auto st = evictor::compute_logit_gate(z, (int) n_vocab, X);
-                float val = (evictor_->kv_gate_mode() == evictor::EvictorConfig::GateMetric::ENTROPY)
-                                ? st.entropy_nats : st.nll_nats;
+                float val = metric == evictor::EvictorConfig::GateMetric::ENTROPY ? st.entropy_nats
+                            : metric == evictor::EvictorConfig::GateMetric::PPL ? st.log_ppl
+                            : st.nll_nats;
                 bool spike = (val >= evictor_->kv_gate_thresh());
                 bool keep;
                 if (spike) { span_cd = evictor_->kv_gate_span_expand(); keep = true; }
                 else if (span_cd > 0) { --span_cd; keep = true; }
                 else keep = false;
                 evictor_->kv_gate_record(cells[i], val);
-                if (keep) keep_cells.push_back(cells[i]);
+                if (!keep) { drop_cell[cells[i]] = 1; ++dropped_batch; }
             }
-            // compact surviving cells if any dropped
-            if (keep_cells.size() < cells.size()) {
-                std::vector<evictor::CellSpan> spans;
-                // build spans from keep_cells (sorted)
-                std::vector<uint32_t> sorted = keep_cells;
-                std::sort(sorted.begin(), sorted.end());
-                // merge contiguous
-                if (!sorted.empty()) {
-                    uint32_t s = sorted[0], prev = sorted[0];
-                    for (size_t k = 1; k < sorted.size(); k++) {
-                        if (sorted[k] == prev + 1) { prev = sorted[k]; }
-                        else { spans.push_back({s, prev - s + 1}); s = sorted[k]; prev = sorted[k]; }
-                    }
-                    spans.push_back({s, prev - s + 1});
+            if (dropped_batch > 0) {
+                std::vector<uint32_t> keep_cells = used_ids;
+                keep_cells.erase(std::remove_if(keep_cells.begin(), keep_cells.end(),
+                    [&](uint32_t c) { return c < drop_cell.size() && drop_cell[c]; }), keep_cells.end());
+                std::vector<uint32_t> mapping = evict_adapter_->compact_keep_cells(keep_cells);
+                if (!mapping.empty()) {
+                    evictor_->remap_kv_gate(mapping);
+                    evictor_->resync_from_adapter();
+                    kv_gate_recent_.clear();
+                    kv_gate_recent_keep_.clear();
+                } else {
+                    LLAMA_LOG_ERROR("evictor: prefill compaction failed");
                 }
-                if (!spans.empty()) evict_adapter_->compact_keep_ranges(spans);
             }
             kv_gate_span_cooldown_ = span_cd;
         }
@@ -4851,26 +4862,6 @@ llama_context_params llama_context_default_params() {
         /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
         /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
         /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
-        /*.evictor_nestedkiv_dims      =*/ "64-255",
-        /*.evictor_nestedkiv_pool      =*/ "blend",
-        /*.evictor_nestedkiv_head_fusion =*/ "max",
-        /*.evictor_rp_entity_bonus     =*/ "0",
-        /*.evictor_user_turn_mult      =*/ "1.0",
-        /*.evictor_kv_quant            =*/ "q8_0",
-        /*.evictor_mode                =*/ "compact",
-        /*.evictor_lambda_delta        =*/ 0.0f,
-        /*.kv_gate_mode                =*/ "none",
-        /*.kv_gate_thresh              =*/ 0.0f,
-        /*.kv_gate_span_expand         =*/ 0,
-        /*.kv_gate_keep_local          =*/ 0,
-        /*.kv_gate_prefill_logits      =*/ false,
-        /*.kv_gate_protect_special     =*/ true,
-        /*.kv_gate_fallback            =*/ "keymem-nestedkv",
-        /*.kv_gate_adaptive_q          =*/ 0.0f,
-        /*.evictor_deltas_trace        =*/ nullptr,
-        /*.evictor_deltas_max_ctx      =*/ 0,
-        /*.evictor_deltas_h_v          =*/ 0,
-        /*.evictor_deltas_n_layers     =*/ 0,
         /*.rope_freq_base              =*/ 0.0f,
         /*.rope_freq_scale             =*/ 0.0f,
         /*.yarn_ext_factor             =*/ -1.0f,
@@ -4897,6 +4888,21 @@ llama_context_params llama_context_default_params() {
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
         /*.n_kv_vram_cells             =*/ 0,
+        /*.evictor_mode                =*/ 0,
+        /*.evictor_nestedkiv_dims      =*/ 0,
+        /*.evictor_nestedkiv_pool      =*/ 0,
+        /*.evictor_nestedkiv_head_fusion =*/ 0,
+        /*.evictor_rp_entity_bonus     =*/ 0.0f,
+        /*.evictor_user_turn_mult      =*/ 1.0f,
+        /*.evictor_lambda_delta        =*/ 0.0f,
+        /*.kv_gate_mode                =*/ 0,
+        /*.kv_gate_thresh              =*/ 0.0f,
+        /*.kv_gate_span_expand         =*/ 0,
+        /*.kv_gate_keep_local          =*/ 0,
+        /*.kv_gate_adaptive_q          =*/ 0.0f,
+        /*.kv_gate_fallback            =*/ 0,
+        /*.kv_gate_prefill_logits      =*/ 0,
+        /*.kv_gate_protect_special     =*/ 1,
     };
 
     return result;
