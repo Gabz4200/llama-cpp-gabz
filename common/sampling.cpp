@@ -964,10 +964,14 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     const float temp   = gsmpl->params.temp;
     auto grammar_accepts = [&](llama_token tok) -> bool {
         if (!grammar_should_apply(gsmpl)) return true;
+        llama_sampler * probe = llama_sampler_clone(gsmpl->grmr);
+        if (probe == nullptr) return false;
         llama_token_data d = { tok, 1.0f, 0.0f };
         llama_token_data_array a = { &d, 1, -1, false };
-        llama_sampler_apply(gsmpl->grmr, &a);
-        return a.data[0].logit != -INFINITY;
+        llama_sampler_apply(probe, &a);
+        const bool ok = a.data[0].logit != -INFINITY;
+        llama_sampler_free(probe);
+        return ok;
     };
 
     // Sample the target sequentially, preserving sampler state (prev) for
@@ -1126,10 +1130,16 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
         const bool repeat_guard_r = (gsmpl->params.lossy_spec_top_k > 0 && !result.empty() && draft[i] == result.back());
         bool grammar_ok_r = true;
         if (grammar_should_apply(gsmpl)) {
-            llama_token_data d = { draft[i], 1.0f, 0.0f };
-            llama_token_data_array a = { &d, 1, -1, false };
-            llama_sampler_apply(gsmpl->grmr, &a);
-            grammar_ok_r = a.data[0].logit != -INFINITY;
+            llama_sampler * probe = llama_sampler_clone(gsmpl->grmr);
+            if (probe == nullptr) {
+                grammar_ok_r = false;
+            } else {
+                llama_token_data d = { draft[i], 1.0f, 0.0f };
+                llama_token_data_array a = { &d, 1, -1, false };
+                llama_sampler_apply(probe, &a);
+                grammar_ok_r = a.data[0].logit != -INFINITY;
+                llama_sampler_free(probe);
+            }
         }
         if (draft[i] != id_tgt && (gsmpl->params.lossy_spec_dec || gsmpl->params.lossy_spec_top_k > 0) &&
             !llama_vocab_is_eog(vocab, draft[i]) && !repeat_guard_r && grammar_ok_r) {
