@@ -2730,9 +2730,10 @@ extern "C" {
             struct ggml_tensor  * rows_out, // I64 [min(n_tokens, K)*n_seqs]
             int                   n_snap_slots,
             int                   mem_size,
-            float *               deltas_trace, // optional side-channel: [n_tokens * H_v] per layer, NULL disables
-            int                   deltas_layer, // GDN layer index for trace slicing
-            int                   deltas_tok_start); // absolute start token index of this ubatch
+            float *               deltas_trace, // optional side-channel: [max_ctx * h_v] per layer, NULL disables
+            int                   deltas_tok_start, // absolute start token position of this ubatch
+            int                   deltas_max_ctx, // allocated context length for trace bounds
+            int                   deltas_h_v); // allocated value head count for trace stride
 
     // fold the per-head gate activations into a gated_delta_net op (scalar gate only):
     //   beta -> sigmoid(beta),  g -> a[h] * softplus(g + dt_bias[h])

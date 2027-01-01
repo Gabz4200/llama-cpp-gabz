@@ -581,7 +581,8 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
 
         ggml_tensor * gdn_out = ggml_gated_delta_net_cache(ctx0, q, k, v, gg, bb, s, state_rows, write_rows,
                 static_cast<int>(K), static_cast<int>(mem_size),
-                deltas_trace, il, deltas_tok_start);
+                deltas_trace, deltas_tok_start,
+                cparams.evictor_deltas_max_ctx, cparams.evictor_deltas_h_v);
         if (raw) {
             ggml_gated_delta_net_set_raw_gates(gdn_out, gdn_raw_dt_bias, gdn_raw_a);
         }
