@@ -605,7 +605,7 @@ It runs against a running `llama-server` and can compare a baseline run against 
 
 ## Fork Benchmark Results (gabz fork, branch prism)
 
-Measured with the recommended non-thinking sampling parameters: `temp 0.7, top_p 0.8, top_k 20, min_p 0, presence_penalty 1.5, repeat_penalty 1.0, repeat_last_n 64` (not greedy). `llama-server`, CPU-only (i5-8250U, 8 GB RAM, AVX2, 4 threads, `-n 256`). Target: `Ternary-Bonsai-2-2B-Q2_0`. Draft: `Qwen3.5-2B-DSpark-Q4_0_DS2-hq4.gguf`. KV evictor flags **always on** (`--evictor-nestedkiv-dims full-256 --evictor-nestedkiv-pool p90 --evictor-nestedkiv-head-fusion weighted --evictor-rp-entity-bonus 0.20 --evictor-user-turn-mult 1.15 --evictor-kv-quant q4_0`). Prompt: "Write a short dialogue between two mechanics fixing an old engine."
+Measured with the recommended non-thinking sampling parameters: `temp 0.7, top_p 0.8, top_k 20, min_p 0, presence_penalty 1.5, repeat_penalty 1.0, repeat_last_n 64` (not greedy). `llama-server`, CPU-only (i5-8250U, 8 GB RAM, AVX2, 4 threads, `-n 256`). Target: `Ternary-Bonsai-2-2B-Q2_0`. Draft: `Qwen3.5-2B-DSpark-Q4_0_DS2-hq4.gguf`. KV evictor flags were removed from this fork; this measurement predates their removal. Prompt: "Write a short dialogue between two mechanics fixing an old engine."
 
 | Config | Generation | Quality | Notes |
 |--------|-----------|---------|-------|

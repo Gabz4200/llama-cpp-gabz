@@ -23,7 +23,7 @@ r=1 is +/-30% noise. Do not compare absolute numbers across thermal states.
   (PTQ1_0 ~ PQ2_0 tie despite size difference), so a clean 8-column win is the one untested
   compute idea that could move the compute-bound ternary past ~12.4 tg.
 - Risk: 8-column previously regressed ~2x. Revert immediately if it regresses or fails
-  correctness (Paris, evictor ON, -n 512). No commit without authorization.
+  correctness (Paris, -n 512). No commit without authorization.
 
 ### Q2_0 kernel gap (11.60 vs PTQ1_0/PQ2_0 ~12.37)
 

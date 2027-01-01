@@ -1,5 +1,0 @@
-### 2. Why `DeltaS` + `KeyMem` wins if you need eviction
-
-* **Use case match:** `Ternary-Bonsai-2-2B` is a 3:1 GDN:full-attention hybrid (`18:6`), so `DeltaS`'s GDN state-drift signal applies directly. Only 6 KV layers / 12 KV heads exist total, so `DeltaS`'s shared-scalar weakness across layers/heads hurts far less here than on 9B/27B.
-* **`DeltaS` (arXiv:2609.27470):** Training-free, hard-bounded, **1.9% forward-pass cost** (2.07 ms in the paper). Doesn't require attention maps, so it stays compatible with fused Flash Attention (`-fa on`).
-* **`KeyMem` (arXiv:2611.25649) wrapper on top:** Training-free rank normalization + hard per-bucket token caps. Fixes `DeltaS`'s exact failure mode (dense bursts/OCR/tool spam starving older context), crucial for a 2B model with less redundancy.

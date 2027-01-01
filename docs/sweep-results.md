@@ -6,6 +6,9 @@ Prompt 1: "Write a short dialogue between two mechanics fixing an old engine."
 Prompt 2: "Write a Python function that reverses a string and returns it."
 chat_template_kwargs.enable_thinking = false.
 
+> Note: the KV evictor and its configs were removed from this fork together with
+> docs/kv-evictor.md. The evictor columns and rows below are historical and kept for comparison.
+
 ## Coverage: enumeration from docs
 
 Spec types documented in docs/speculative.md (--spec-type enum): 20
@@ -14,7 +17,7 @@ ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, plus lossy/FLy variants
 (topk1/3/5 via --lossy-spec-top-k, fly03/16/30 via --lossy-spec-dec --fly-threshold,
 mla5 via --mla) and dspark n-max 5/7/35.
 
-Evictor configs documented in docs/kv-evictor.md: 15
+Evictor configs (removed with the feature, historical): 15
 compact-default, nestedkv-tuned, lg-nll-adapt, lg-nll-fixed, lg-entropy, lg-ppl,
 deltas025, deltas05, drop, and 6 nestedkv single-flag ablations
 (dims-full, pool-p90, fusion-weighted, rp020, mult115, q4).

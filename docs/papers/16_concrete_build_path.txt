@@ -1,4 +1,0 @@
-### 5. Concrete build path
-
-1. **Immediate (no C++ patch):** Always pass explicit `-c` (never `-c 0`, which allocates 262K) with `-fa on -ctk q8_0 -ctv q8_0` (test `q4_0` against `q8_0` on needle/recall tasks). Use PrismML's fork for `PTQ1_0`/`PQ2_0`, or upstream `b11556+` for `Q2_0`.
-2. **If sessions exceed `-c`:** Start with `llama serve` checkpoint reset / rolling summary or kept-turn replay (leaves GDN state consistent). Only patch `llama-cpp-gabz` to emit GDN state norm diffs + implement **`DeltaS` + `KeyMem` bucket caps** inside the 6 attention layers if you genuinely need continuous zero-replay streaming under a fixed KV cap.
