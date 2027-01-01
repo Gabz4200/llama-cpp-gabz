@@ -4311,6 +4311,11 @@ common_speculative_init_result::common_speculative_init_result(
     } else if (spec_mtp) {
         model_path = params.model.path;
 
+        if (llama_model_n_layer_nextn(model_tgt) == 0) {
+            LOG_ERR("%s: target model '%s' has no MTP layers; draft-mtp is not supported for this model\n", __func__, model_path.c_str());
+            return;
+        }
+
         LOG_INF("%s: creating MTP draft context against the target model '%s'\n", __func__, model_path.c_str());
 
         llama_context * ctx_dft = llama_init_from_model(model_tgt, cparams);
