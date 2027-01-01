@@ -447,22 +447,6 @@ extern "C" {
         // Needs flash attention, the same type for K and V, one stream and all offloaded layers on one device.
         uint32_t n_kv_vram_cells;
 
-        // KV evictor configuration (0 = disabled). C-compatible numeric fields.
-        int32_t evictor_mode;                  // 0 = off, 1 = compact, 2 = drop, 3 = deltas, 4 = logitgate
-        int32_t evictor_nestedkiv_dims;        // 0 = 64-255, 1 = full-256
-        int32_t evictor_nestedkiv_pool;        // 0 = blend, 1 = p90
-        int32_t evictor_nestedkiv_head_fusion; // 0 = max, 1 = weighted
-        float   evictor_rp_entity_bonus;
-        float   evictor_user_turn_mult;
-        float   evictor_lambda_delta;          // DeltaS rescue boost weight (0 = disabled)
-        int32_t kv_gate_mode;                  // 0 = none, 1 = entropy, 2 = nll, 3 = ppl
-        float   kv_gate_thresh;
-        int32_t kv_gate_span_expand;
-        int32_t kv_gate_keep_local;
-        float   kv_gate_adaptive_q;
-        int32_t kv_gate_fallback;              // 0 = keymem-nestedkv, 1 = random
-        int32_t kv_gate_prefill_logits;
-        int32_t kv_gate_protect_special;
     };
 
     struct llama_model_tensor_override {

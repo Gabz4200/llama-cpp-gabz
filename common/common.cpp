@@ -1790,22 +1790,6 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.pooling_type      = params.pooling_type;
     cparams.attention_type    = params.attention_type;
     cparams.flash_attn_type   = params.flash_attn_type;
-    // Experimental KV evictor / logit gate.
-    cparams.evictor_mode                  = params.evictor_mode;
-    cparams.evictor_nestedkiv_dims        = params.evictor_nestedkiv_dims;
-    cparams.evictor_nestedkiv_pool        = params.evictor_nestedkiv_pool;
-    cparams.evictor_nestedkiv_head_fusion = params.evictor_nestedkiv_head_fusion;
-    cparams.evictor_rp_entity_bonus       = params.evictor_rp_entity_bonus;
-    cparams.evictor_user_turn_mult        = params.evictor_user_turn_mult;
-    cparams.evictor_lambda_delta          = params.evictor_lambda_delta;
-    cparams.kv_gate_mode                  = params.kv_gate_mode;
-    cparams.kv_gate_thresh                = params.kv_gate_thresh;
-    cparams.kv_gate_span_expand           = params.kv_gate_span_expand;
-    cparams.kv_gate_keep_local            = params.kv_gate_keep_local;
-    cparams.kv_gate_adaptive_q            = params.kv_gate_adaptive_q;
-    cparams.kv_gate_fallback              = params.kv_gate_fallback;
-    cparams.kv_gate_prefill_logits        = params.kv_gate_prefill_logits;
-    cparams.kv_gate_protect_special       = params.kv_gate_protect_special;
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
     cparams.offload_kqv       = !params.no_kv_offload;

@@ -34,8 +34,6 @@ set(LLAMA_CORE_SOURCES
     llama-memory-hybrid-idx.cpp
     llama-memory-recurrent.cpp
     llama-mmap.cpp
-    evictor/evictor.cpp
-    evictor/ikv_adapter_llama.cpp
     llama-model-loader.cpp
     llama-model-saver.cpp
     llama-model.cpp

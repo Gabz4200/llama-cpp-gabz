@@ -536,22 +536,6 @@ struct common_params {
     enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
     enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
 
-    // Experimental KV evictor / logit gate (0 = off for the mode fields).
-    int32_t     evictor_mode                  = 0;    // 0 off, 1 compact, 2 drop, 3 deltas
-    int32_t     evictor_nestedkiv_dims        = 0;    // 0 = dims 64-255, 1 = full 256
-    int32_t     evictor_nestedkiv_pool        = 0;    // 0 = blend, 1 = p90
-    int32_t     evictor_nestedkiv_head_fusion = 0;    // 0 = max, 1 = weighted
-    float       evictor_rp_entity_bonus       = 0.0f;
-    float       evictor_user_turn_mult        = 1.0f;
-    float       evictor_lambda_delta          = 0.0f;
-    int32_t     kv_gate_mode                  = 0;    // 0 none, 1 entropy, 2 nll, 3 ppl
-    float       kv_gate_thresh                = 0.0f;
-    int32_t     kv_gate_span_expand           = 0;
-    int32_t     kv_gate_keep_local            = 0;
-    float       kv_gate_adaptive_q            = 0.0f;
-    int32_t     kv_gate_fallback              = 0;    // 0 = keymem-nestedkv, 1 = random
-    bool        kv_gate_prefill_logits        = false;
-    bool        kv_gate_protect_special       = true;
 
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;

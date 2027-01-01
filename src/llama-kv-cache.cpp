@@ -978,11 +978,6 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
         return {};
     }
 
-    // remember the real cell mapping for the adapter's decode_slice / hot-path
-    // bookkeeping; prepare() rolls the cell metadata back, update() applies the
-    // same slot infos, so these indices are the ones written.
-    last_sinfos_ = res;
-
     return res;
 }
 
@@ -1372,24 +1367,6 @@ bool llama_kv_cache::get_can_shift() const {
     return true;
 }
 
-std::vector<uint32_t> llama_kv_cache::take_last_batch_cells() {
-    std::vector<uint32_t> cells;
-
-    for (const auto & sinfo : last_sinfos_) {
-        if (sinfo.n_stream() != 1) {
-            last_sinfos_.clear();
-            return {}; // multi-stream: cells are not globally comparable
-        }
-        cells.insert(cells.end(), sinfo.idxs[0].begin(), sinfo.idxs[0].end());
-    }
-
-    last_sinfos_.clear();
-    return cells;
-}
-
-void llama_kv_cache::clear_last_sinfos() {
-    last_sinfos_.clear();
-}
 
 uint32_t llama_kv_cache::get_size() const {
     const auto & cells = v_cells[seq_to_stream[0]];

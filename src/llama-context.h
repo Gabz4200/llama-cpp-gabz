@@ -7,7 +7,6 @@
 #include "llama-adapter.h"
 #include "llama-impl.h"
 #include "llama-memory.h"
-#include "evictor/evictor.h"
 #include "llama-moe-cache.h"
 #include "llama-model.h"
 
@@ -292,12 +291,6 @@ public:
 
     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
 
-    // evictor hot-path gating: when false (used by IKVAdapterLlama::decode_slice),
-    // llama_context::decode skips evict-to-free and batch recording so the evictor's
-    // real cell mapping is used without double bookkeeping.
-    bool evictor_hotpath_enabled() const { return evictor_hotpath_; }
-    void set_evictor_hotpath(bool enabled) { evictor_hotpath_ = enabled; }
-
 private:
     llm_graph_result * get_gf_res_prev();
 
@@ -343,25 +336,6 @@ private:
     llama_cross cross; // TODO: tmp for handling cross-attention - need something better probably
 
     llama_memory_ptr memory;
-    // Phase 4 hard-cap eviction skeleton (isolated in src/evictor/; adapter is the only seam
-    // into fork internals). Owned by the context, created after the memory module.
-    std::unique_ptr<evictor::IKVAdapter> evict_adapter_;
-    std::unique_ptr<evictor::Evictor>         evictor_;
-    bool evictor_hotpath_ = true; // gate the hot-path eviction/recording (see setter above)
-    // DeltaS side-channel trace buffer [n_layers * max_ctx * H_v], owned by the context.
-    std::vector<float> deltas_trace_buf_;
-
-    // Logit-gate tail-drop state (single-token generation path).
-    std::vector<float> kv_gate_prev_logits_;
-    bool               kv_gate_prev_valid_ = false;
-    int                kv_gate_span_cooldown_ = 0;
-    float              kv_gate_last_val_ = 0.0f;
-    // Adaptive quantile ring buffer (last 1024 non-protected val readings).
-    std::vector<float> kv_gate_ring_;
-    size_t             kv_gate_ring_pos_ = 0;
-    bool               kv_gate_ring_full_ = false;
-    std::vector<uint32_t> kv_gate_recent_;
-    std::vector<uint8_t>  kv_gate_recent_keep_;
     // dspark drafter: staged target-tap context window for the next decode call.
     // see llama_dspark_ctx in llama-graph.h for why this needs its own side channel
     // instead of riding batch.token/embd.
