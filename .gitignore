@@ -41,6 +41,8 @@
 
 # Build Artifacts
 
+/Testing/
+
 /tags
 /.build/
 /build*
