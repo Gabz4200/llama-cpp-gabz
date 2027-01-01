@@ -3761,7 +3761,9 @@ private:
 
                 SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
 
-                slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard);
+                if (!slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard)) {
+                    SLT_WRN(slot, "context shift seq_rm failed [%d, %d)\n", n_keep, n_keep + n_discard);
+                }
                 slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.pos_next(), -n_discard);
 
                 // add generated tokens to cache
@@ -4118,7 +4120,9 @@ private:
 
                                             const int64_t kv_shift = (int64_t) head_p - (int64_t) head_c;
 
-                                            slot.mem.seq_rm (slot.id, head_p, head_c);
+                                            if (!slot.mem.seq_rm (slot.id, head_p, head_c)) {
+                                                SLT_WRN(slot, "cache reuse seq_rm failed [%zu, %zu)\n", (size_t) head_p, (size_t) head_c);
+                                            }
                                             slot.mem.seq_add(slot.id, head_c, head_c + n_match, kv_shift);
 
                                             for (size_t i = 0; i < n_match; i++) {
@@ -4310,7 +4314,9 @@ private:
 
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
-                    slot.mem.seq_rm(slot.id, p0, -1);
+                    if (!slot.mem.seq_rm(slot.id, p0, -1)) {
+                        SLT_WRN(slot, "truncate seq_rm failed [%d, end)\n", (int) p0);
+                    }
 
                     // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                     bool wait_shared = false;
